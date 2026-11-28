@@ -52,7 +52,7 @@ class TestBsl001SyntaxErrors:
             syntax_errors[0].character,
             syntax_errors[0].end_line,
             syntax_errors[0].end_character,
-        ) == (2, 4, 2, 23)
+        ) == (2, 4, 2, 14)
         assert syntax_errors[0].severity is Severity.ERROR
         assert syntax_errors[0].message.startswith("Ошибка разбора исходного кода.")
         assert "Если Тогда" in syntax_errors[0].message

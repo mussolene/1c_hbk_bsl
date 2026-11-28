@@ -133,7 +133,11 @@ class BslParser:
             return tree.errors
 
         errors: list[dict] = []
-        self._collect_errors(tree.root_node, errors)
+        root = tree.root_node
+        if root.has_error:
+            raw = root.text
+            source_lines = raw.splitlines() if isinstance(raw, bytes) else []
+            self._collect_errors(root, errors, source_lines)
         return errors
 
     def get_root_node(self, tree: Any) -> Any:
@@ -172,15 +176,35 @@ class BslParser:
         }
     )
 
-    def _collect_errors(self, node: Any, errors: list[dict]) -> None:
-        """Recursively collect ERROR and MISSING nodes from a tree-sitter tree."""
+    def _collect_errors(self, node: Any, errors: list[dict], source_lines: list[bytes]) -> None:
+        """Collect ERROR and MISSING nodes, skipping clean subtrees."""
+        if not node.has_error and not node.is_missing:
+            return
         if node.type in ("ERROR", "error") or node.is_missing:
             text = node.text if isinstance(node.text, bytes) else b""
             text_stripped = text.strip()
-            # Suppress empty MISSING nodes — grammar artifact for optional constructs.
-            # e.g. ВызватьИсключение; (bare rethrow): rise_error_statement produces
-            # a MISSING identifier node with empty text when expression is omitted.
+            # Empty MISSING nodes can come from grammar recovery in valid code.
+            # A wholly absent right-hand side of an assignment is a real error.
             if node.is_missing and text_stripped == b"":
+                expression = node.parent
+                assignment = expression.parent if expression is not None else None
+                if (
+                    assignment is not None
+                    and assignment.type == "assignment_statement"
+                    and assignment.child_by_field_name("right") == expression
+                    and expression.start_byte == expression.end_byte
+                ):
+                    operator = expression.prev_sibling
+                    if operator is not None and operator.type == "=":
+                        errors.append(
+                            {
+                                "line": operator.start_point[0] + 1,
+                                "column": operator.start_point[1],
+                                "end_line": operator.end_point[0] + 1,
+                                "end_column": operator.end_point[1],
+                                "message": "Expected an expression after '='",
+                            }
+                        )
                 return
             # Suppress lone ';' that follows a while_statement — grammar bug.
             # КонецПроцедуры/КонецФункции have no trailing semicolon in BSL,
@@ -188,7 +212,7 @@ class BslParser:
             # Also handle ';' after else_clause/elseif_clause that ends with while_statement.
             if text_stripped == b";" and self._prev_sibling_ends_with_while(node):
                 for child in node.children:
-                    self._collect_errors(child, errors)
+                    self._collect_errors(child, errors, source_lines)
                 return
             # Suppress lone '(' and ')' ERROR nodes (including '((', '))' etc.) where
             # the grammar is incomplete but the source is valid BSL (see module docstring).
@@ -201,46 +225,46 @@ class BslParser:
                 and self._should_suppress_lone_paren_error(node)
             ):
                 for child in node.children:
-                    self._collect_errors(child, errors)
+                    self._collect_errors(child, errors, source_lines)
                 return
             # Suppress ERROR nodes inside member-access (access) nodes where the
             # first child is a BSL keyword used as a property name — valid 1C pattern
             # (e.g. Результат.Функция, Объект.Процедура) but rejected by the grammar.
             if node.type in ("ERROR", "error") and self._is_keyword_as_property_error(node):
                 for child in node.children:
-                    self._collect_errors(child, errors)
+                    self._collect_errors(child, errors, source_lines)
                 return
             if node.type in ("ERROR", "error") and self._is_cascade_after_keyword_property_error(
                 node
             ):
                 for child in node.children:
-                    self._collect_errors(child, errors)
+                    self._collect_errors(child, errors, source_lines)
                 return
             if node.type in ("ERROR", "error") and self._is_keyword_property_call_wrapper_error(
                 node
             ):
                 for child in node.children:
-                    self._collect_errors(child, errors)
+                    self._collect_errors(child, errors, source_lines)
                 return
             if node.type in ("ERROR", "error") and self._is_identifier_with_yo_error(node):
                 for child in node.children:
-                    self._collect_errors(child, errors)
+                    self._collect_errors(child, errors, source_lines)
                 return
-            if node.type in ("ERROR", "error") and self._is_date_literal_error(node):
+            if node.type in ("ERROR", "error") and self._is_date_literal_error(node, source_lines):
                 for child in node.children:
-                    self._collect_errors(child, errors)
+                    self._collect_errors(child, errors, source_lines)
                 return
             if node.type in ("ERROR", "error") and self._is_valid_function_header_cascade(node):
                 for child in node.children:
-                    self._collect_errors(child, errors)
+                    self._collect_errors(child, errors, source_lines)
                 return
             if node.type in ("ERROR", "error") and self._is_property_after_ternary_error(node):
                 for child in node.children:
-                    self._collect_errors(child, errors)
+                    self._collect_errors(child, errors, source_lines)
                 return
             if node.type in ("ERROR", "error") and self._is_region_directive_wrapper_error(node):
                 for child in node.children:
-                    self._collect_errors(child, errors)
+                    self._collect_errors(child, errors, source_lines)
                 return
             errors.append(
                 {
@@ -252,7 +276,7 @@ class BslParser:
                 }
             )
         for child in node.children:
-            self._collect_errors(child, errors)
+            self._collect_errors(child, errors, source_lines)
 
     def _is_region_directive_wrapper_error(self, node: Any) -> bool:
         """
@@ -473,7 +497,7 @@ class BslParser:
         return ""
 
     @classmethod
-    def _is_date_literal_error(cls, node: Any) -> bool:
+    def _is_date_literal_error(cls, node: Any, source_lines: list[bytes]) -> bool:
         """tree-sitter-hbk currently emits ERROR nodes inside valid BSL date literals."""
         text = node.text if isinstance(node.text, bytes) else b""
         stripped = text.strip()
@@ -483,13 +507,8 @@ class BslParser:
             return True
         if stripped == b"'" and re.match(rb"'\d", cls._previous_sibling_text(node).strip()):
             return True
-        current = node
-        while getattr(current, "parent", None) is not None:
-            current = current.parent
-        raw = current.text if isinstance(current.text, bytes) else b""
-        lines = raw.splitlines()
         row = int(getattr(node, "start_point", (0, 0))[0])
-        if not (0 <= row < len(lines)):
+        if not (0 <= row < len(source_lines)):
             return False
         start_col = int(getattr(node, "start_point", (0, 0))[1])
         end_col = int(getattr(node, "end_point", (0, 0))[1])
@@ -498,7 +517,7 @@ class BslParser:
         )
         return any(
             match.start() <= start_col and end_col <= match.end()
-            for match in date_literal_re.finditer(lines[row])
+            for match in date_literal_re.finditer(source_lines[row])
         )
 
     @staticmethod

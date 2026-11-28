@@ -351,7 +351,19 @@ def _path_matches_bsl007_module_types(path: str) -> bool:
     ):
         return False
     if low.endswith("/ext/module.bsl"):
-        return False
+        # Without a recognizable export layout, Module.bsl has UNKNOWN type.
+        return not any(
+            f"/{folder}/" in low
+            for folder in (
+                "httpservices",
+                "httpсервисы",
+                "webservices",
+                "webсервисы",
+                "integrationservices",
+                "сервисыинтеграции",
+                "формы",
+            )
+        )
 
     return low.endswith((".bsl", ".os"))
 
@@ -2717,9 +2729,8 @@ class ModuleModel:
         errors = list(by_start.values())
         diags: list[Diagnostic] = []
         for error in errors:
-            line_text = ""
-            if 1 <= error["line"] <= len(current_lines):
-                line_text = current_lines[error["line"] - 1]
+            line, end_line = error["line"], error["end_line"]
+            line_text = current_lines[line - 1] if 1 <= line <= len(current_lines) else ""
             if re.search(r"\?\s+\(", line_text):
                 continue
             if re.search(r";\s*;", line_text):
@@ -2746,13 +2757,18 @@ class ModuleModel:
                 continue
             if re.search(r"\+\s*\([^)]*[+*/-][^)]*\)\s*", line_text):
                 continue
+            end_line_text = (
+                current_lines[end_line - 1] if 1 <= end_line <= len(current_lines) else ""
+            )
             diags.append(
                 Diagnostic(
                     file=self.path,
-                    line=error["line"],
-                    character=error["column"],
-                    end_line=error["end_line"],
-                    end_character=error["end_column"],
+                    line=line,
+                    character=utf8_byte_offset_to_lsp_character(line_text, error["column"]),
+                    end_line=end_line,
+                    end_character=utf8_byte_offset_to_lsp_character(
+                        end_line_text, error["end_column"]
+                    ),
                     severity=Severity.ERROR,
                     code="BSL001",
                     message_args=(error["message"],),

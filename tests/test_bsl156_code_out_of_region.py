@@ -29,6 +29,34 @@ def test_bsl156_no_regions_flags_line1(tmp_path: Path) -> None:
     assert any(d.message == get_rule("BSL156").message for d in diags)
 
 
+def test_bsl156_no_regions_checks_method_before_trailing_initialization(tmp_path: Path) -> None:
+    p = _common_module_path(tmp_path)
+    p.parent.mkdir(parents=True)
+    p.write_text(
+        "Процедура Проверка()\nКонецПроцедуры\nРезультат = 1;\n",
+        encoding="utf-8",
+    )
+
+    diags = DiagnosticEngine(select={"BSL156"}).check_file(str(p))
+
+    assert [(d.line, d.character, d.end_line, d.end_character) for d in diags] == [
+        (1, 10, 1, 18),
+    ]
+
+
+def test_bsl156_no_regions_checks_leading_initialization_before_method(tmp_path: Path) -> None:
+    p = _common_module_path(tmp_path)
+    p.parent.mkdir(parents=True)
+    p.write_text(
+        "Результат = 1;\nПроцедура Проверка()\nКонецПроцедуры\n",
+        encoding="utf-8",
+    )
+
+    diags = DiagnosticEngine(select={"BSL156"}).check_file(str(p))
+
+    assert [d.line for d in diags] == [1]
+
+
 def test_bsl156_proc_inside_region_clean(tmp_path: Path) -> None:
     p = _common_module_path(tmp_path)
     p.parent.mkdir(parents=True)

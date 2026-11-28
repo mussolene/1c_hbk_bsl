@@ -874,6 +874,32 @@ class TestBsl007UnusedLocalVariableParity:
         diags = DiagnosticEngine(select={"BSL007"}).check_file(str(path))
         assert "BSL007" in _codes(diags)
 
+    def test_unknown_ext_module_checks_local_reads(self, tmp_path: Path) -> None:
+        path = tmp_path / "Snippet" / "Ext" / "Module.bsl"
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            "Процедура Проверка()\n"
+            "    НеИспользуется = 1;\n"
+            "    Используется = 2;\n"
+            "    Сообщить(Используется);\n"
+            "КонецПроцедуры\n",
+            encoding="utf-8",
+        )
+
+        diags = DiagnosticEngine(select={"BSL007"}).check_file(str(path))
+
+        assert [(d.line, d.character, d.end_character) for d in diags] == [(2, 4, 18)]
+
+    def test_http_service_module_is_skipped(self, tmp_path: Path) -> None:
+        path = tmp_path / "HTTPServices" / "Сервис" / "Ext" / "Module.bsl"
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            "Процедура Проверка()\n    НеИспользуется = 1;\nКонецПроцедуры\n",
+            encoding="utf-8",
+        )
+
+        assert not DiagnosticEngine(select={"BSL007"}).check_file(str(path))
+
     def test_ordinary_form_module_is_checked(self, tmp_path: Path) -> None:
         form_dir = tmp_path / "DataProcessors" / "Обработка" / "Forms" / "Форма" / "Ext"
         form_dir.mkdir(parents=True)

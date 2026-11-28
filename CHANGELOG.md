@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.56] - 2026-11-28
+
+### Added
+
+- CLI на системах с `fork` поддерживает расчётный бюджет памяти пула через
+  `BSL_DIAG_MEMORY_BUDGET_MIB`. Планировщик учитывает размеры файлов, а правила
+  внутри каждого процесса выполняются последовательно. Без этой настройки
+  действует штатный порог 2 МиБ.
+
+### Fixed
+
+- Обновлена грамматика до `tree-sitter-hbk` 0.1.13. Повторный вызов исключения
+  перед `КонецПопытки` разбирается без точки с запятой.
+- BSL001 обнаруживает присваивание без правой части и вычисляет диапазон
+  диагностики в единицах UTF-16. Сбор ошибок пропускает корректные поддеревья.
+- BSL007 проверяет `Ext/Module.bsl` неизвестного типа. BSL156 указывает
+  на первую процедуру, когда код инициализации следует за процедурами
+  модуля без областей.
+
 ## [0.8.55] - 2026-11-28
 
 ### Fixed
@@ -748,7 +767,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.55...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.56...HEAD
+[0.8.56]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.55...v0.8.56
 [0.8.55]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.54...v0.8.55
 [0.8.54]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.53...v0.8.54
 [0.8.53]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.52...v0.8.53

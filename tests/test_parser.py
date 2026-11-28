@@ -74,6 +74,26 @@ class TestBslParserExtractErrors:
 
     @pytest.mark.platform
     @pytest.mark.skipif(not _TS_AVAILABLE, reason="tree-sitter-hbk required")
+    def test_final_bare_rethrow_does_not_mask_a_following_syntax_error(self) -> None:
+        parser = BslParser()
+        valid = (
+            "Процедура Тест()\n"
+            "    Попытка\n"
+            "        А = 1;\n"
+            "    Исключение\n"
+            "        ВызватьИсключение\n"
+            "    КонецПопытки;\n"
+            "КонецПроцедуры\n"
+        )
+
+        assert parser.extract_errors(parser.parse_content(valid)) == []
+        errors = parser.extract_errors(parser.parse_content(valid + "А = ;\n"))
+        assert [(error["line"], error["message"]) for error in errors] == [
+            (8, "Expected an expression after '='")
+        ]
+
+    @pytest.mark.platform
+    @pytest.mark.skipif(not _TS_AVAILABLE, reason="tree-sitter-hbk required")
     def test_no_false_positive_paren_errors_multiline_assignment(self) -> None:
         """Valid parenthesised RHS split across lines must not yield lone (/) ERROR nodes."""
         parser = BslParser()

@@ -207,6 +207,53 @@ class TestRunChecks:
         assert not err
         assert [diag.file for diag in diags] == files
 
+    def test_adaptive_file_pool_admits_files_by_memory_budget(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        if "fork" not in check_module.mp.get_all_start_methods():
+            pytest.skip("The large-file process pool requires fork")
+
+        sizes_mib = {"small-a": 1, "large": 5, "small-b": 1, "medium": 2}
+        files = []
+        for name, size in sizes_mib.items():
+            path = tmp_path / f"{name}.bsl"
+            with path.open("wb") as stream:
+                stream.truncate(size * 1024 * 1024)
+            files.append(str(path))
+
+        monkeypatch.setenv("BSL_DIAG_MEMORY_BUDGET_MIB", "512")
+        monkeypatch.setenv("BSL_DIAG_PARALLEL_WORKERS", "3")
+        monkeypatch.delenv("BSL_DIAG_LARGE_FILE_SERIAL_BYTES", raising=False)
+        batches = []
+
+        class RecordingPool:
+            def __init__(self, *, max_workers, mp_context):
+                assert max_workers == 3
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def submit(self, worker, fp, **kwargs):
+                future = Future()
+                future.set_result([_make_diag(fp)])
+                return future
+
+        def wait_for_batch(futures, *, return_when):
+            batches.append({Path(future.result()[0].file).stem for future in futures})
+            return set(futures), set()
+
+        monkeypatch.setattr(check_module, "ProcessPoolExecutor", RecordingPool)
+        monkeypatch.setattr(check_module, "wait", wait_for_batch)
+
+        diagnostics, err = _run_checks(files, select=None, ignore=None, jobs=0)
+
+        assert not err
+        assert batches == [{"large"}, {"medium", "small-a"}, {"small-b"}]
+        assert {diag.file for diag in diagnostics} == set(files)
+
     def test_no_files_returns_empty(self) -> None:
         diags, err = _run_checks([], select=None, ignore=None, jobs=1)
         assert diags == []
@@ -216,6 +263,17 @@ class TestRunChecks:
         f = _write_bsl(tmp_path, "t.bsl", "А = А;\n")
         diags, _ = _run_checks([str(f)], select={"BSL009"}, ignore=None, jobs=1)
         assert all(d.code == "BSL009" for d in diags)
+
+    def test_syntax_error_uses_character_range_after_cyrillic_identifier(
+        self, tmp_path: Path
+    ) -> None:
+        f = _write_bsl(tmp_path, "t.bsl", "Сумма = ;\n")
+        diags, err = _run_checks([str(f)], select={"BSL001"}, ignore=None, jobs=1)
+
+        assert not err
+        assert [(d.code, d.line, d.character, d.end_character) for d in diags] == [
+            ("BSL001", 1, 6, 7)
+        ]
 
     def test_ignore_suppresses_rule(self, tmp_path: Path) -> None:
         f = _write_bsl(tmp_path, "t.bsl", 'Пароль = "с123";\n')

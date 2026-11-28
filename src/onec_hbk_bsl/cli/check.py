@@ -27,7 +27,14 @@ import multiprocessing as mp
 import os
 import sys
 import threading
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from bisect import bisect_right
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    ProcessPoolExecutor,
+    ThreadPoolExecutor,
+    as_completed,
+    wait,
+)
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +72,12 @@ _SARIF_LEVEL = {
 }
 
 BSL_EXTENSIONS = {".bsl", ".os"}
-_LARGE_FILE_SERIAL_BYTES = 2 * 1024 * 1024
+_MIB = 1024 * 1024
+_LARGE_FILE_SERIAL_BYTES = 2 * _MIB
+_ADAPTIVE_FILE_MIN_BYTES = 512 * 1024
+_FILE_POOL_PARENT_RESERVE = 128 * _MIB
+_FILE_POOL_WORKER_BASE = 64 * _MIB
+_FILE_POOL_BYTES_PER_SOURCE_BYTE = 80
 
 
 def _large_file_serial_bytes() -> int:
@@ -467,8 +479,17 @@ def _run_checks(
         and len(files) > 1
         and "fork" in mp.get_all_start_methods()
     )
+    memory_budget = 0
+    if auto_large_file_processes:
+        try:
+            memory_budget = max(0, int(os.environ.get("BSL_DIAG_MEMORY_BUDGET_MIB", "0"))) * _MIB
+        except ValueError:
+            pass
+        if memory_budget:
+            large_file_threshold = min(large_file_threshold, _ADAPTIVE_FILE_MIN_BYTES)
+
     if (workers > 1 or auto_large_file_processes) and large_file_threshold > 0 and len(files) > 1:
-        large_files: list[str] = []
+        large_files: list[tuple[str, int]] = []
         small_files: list[str] = []
         for fp in files:
             try:
@@ -476,7 +497,7 @@ def _run_checks(
             except OSError:
                 size = 0
             if size >= large_file_threshold:
-                large_files.append(fp)
+                large_files.append((fp, size))
             else:
                 small_files.append(fp)
     else:
@@ -510,35 +531,57 @@ def _run_checks(
 
         if large_files:
             process_budget = _large_file_process_budget()
-            file_workers = min(3, len(large_files), max(1, process_budget // 2))
+            process_workers = process_budget if memory_budget else max(1, process_budget // 2)
+            file_workers = min(3, len(large_files), process_workers)
             if auto_large_file_processes and file_workers > 1:
                 failed_files: list[tuple[str, Exception]] = []
+                queue = [
+                    (fp, _FILE_POOL_WORKER_BASE + _FILE_POOL_BYTES_PER_SOURCE_BYTE * size)
+                    for fp, size in reversed(large_files)
+                ]
+                available = memory_budget - _FILE_POOL_PARENT_RESERVE
+                if memory_budget:
+                    queue.sort(key=lambda entry: entry[1])
                 with ProcessPoolExecutor(
                     max_workers=file_workers,
                     mp_context=mp.get_context("fork"),
                 ) as executor:
                     futures = {}
-                    for fp in large_files:
-                        per_file_ignore = (ignore or set()) | cfg.get_file_ignores(fp)
-                        future = executor.submit(
-                            _check_large_file_in_process,
-                            fp,
-                            select=select,
-                            ignore=per_file_ignore,
-                            engine_kw=engine_kw,
-                            use_index=use_index,
-                            index_cwd=os.getcwd(),
-                        )
-                        futures[future] = fp
-                    for future in as_completed(futures):
-                        fp = futures[future]
-                        try:
-                            all_diagnostics.extend(future.result())
-                        except Exception as exc:
-                            failed_files.append((fp, exc))
-                            continue
-                        if task_id is not None and progress_ctx is not None:
-                            progress_ctx.advance(task_id)
+                    while queue or futures:
+                        while queue and len(futures) < file_workers:
+                            next_index = len(queue) - 1
+                            if memory_budget and futures:
+                                # With work in flight, admit the largest file that fits.
+                                # An oversized file can always run by itself.
+                                next_index = (
+                                    bisect_right(queue, available, key=lambda entry: entry[1]) - 1
+                                )
+                                if next_index < 0:
+                                    break
+                            fp, cost = queue.pop(next_index)
+                            per_file_ignore = (ignore or set()) | cfg.get_file_ignores(fp)
+                            future = executor.submit(
+                                _check_large_file_in_process,
+                                fp,
+                                select=select,
+                                ignore=per_file_ignore,
+                                engine_kw=engine_kw,
+                                use_index=use_index,
+                                index_cwd=os.getcwd(),
+                            )
+                            futures[future] = (fp, cost)
+                            available -= cost
+                        completed, _ = wait(futures, return_when=FIRST_COMPLETED)
+                        for future in completed:
+                            fp, cost = futures.pop(future)
+                            available += cost
+                            try:
+                                all_diagnostics.extend(future.result())
+                            except Exception as exc:
+                                failed_files.append((fp, exc))
+                                continue
+                            if task_id is not None and progress_ctx is not None:
+                                progress_ctx.advance(task_id)
                 retry_engine: DiagnosticEngine | None = None
                 for fp, exc in failed_files:
                     try:
@@ -555,7 +598,7 @@ def _run_checks(
                         progress_ctx.advance(task_id)
             else:
                 engine = _make_engine()
-                for fp in large_files:
+                for fp, _ in large_files:
                     try:
                         all_diagnostics.extend(_check_with_engine(engine, fp))
                     except Exception as exc:

@@ -456,7 +456,16 @@ def bsl156_diagnostics(
                 first_proc = (s + 1, c0, s + 1, c1 if c1 > c0 else max(1, len(line)))
             break
 
-        first = first_module_var or first_module_stmt or first_proc
+        # A module body before the methods is a separate block from the
+        # initialization after them. The aggregated diagnostic follows that order.
+        first = first_module_var
+        if first is None:
+            if first_module_stmt is not None and (
+                first_proc is None or first_module_stmt[0] < first_proc[0]
+            ):
+                first = first_module_stmt
+            else:
+                first = first_proc
         if first is not None:
             line_1, c0, end_line_1, c1 = first
             out.append((line_1, c0, end_line_1, c1, msg))
