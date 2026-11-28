@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.55] - 2026-11-28
+
+### Fixed
+
+- LSP переиспользует поток для записи снимков открытых документов. Устранено
+  накопление соединений SQLite при повторных правках и открытии файлов.
+- CLI выполняет диагностические правила последовательно внутри каждого
+  процесса межфайлового пула. Устранено зависание при вложенных пулах.
+
 ## [0.8.54] - 2026-11-02
 
 ### Fixed
@@ -739,7 +748,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.54...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.55...HEAD
+[0.8.55]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.54...v0.8.55
 [0.8.54]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.53...v0.8.54
 [0.8.53]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.52...v0.8.53
 [0.8.52]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.51...v0.8.52
