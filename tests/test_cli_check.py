@@ -5,6 +5,8 @@ Tests for CLI check module: format output, rule listing, file collection.
 from __future__ import annotations
 
 import json
+import os
+from concurrent.futures import Future
 from importlib import import_module
 from pathlib import Path
 
@@ -133,7 +135,27 @@ class TestRunChecks:
         assert not err
         assert len(diags) == 2
 
-    def test_auto_jobs_hybridize_large_files(self, tmp_path: Path, monkeypatch) -> None:
+    def test_auto_jobs_parallelize_files_with_sequential_rules(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        if "fork" not in check_module.mp.get_all_start_methods():
+            pytest.skip("The large-file process pool requires fork")
+
+        from onec_hbk_bsl.analysis.diagnostic.execution import _parallel_enabled
+
+        parent_pid = os.getpid()
+        original_check = check_module.DiagnosticEngine.check_file
+
+        def check_without_rule_pool(engine, path):
+            assert os.getpid() != parent_pid
+            assert not _parallel_enabled()
+            return original_check(engine, path)
+
+        monkeypatch.setattr(check_module.DiagnosticEngine, "check_file", check_without_rule_pool)
+        monkeypatch.setenv("BSL_DIAG_PARALLEL_RULES", "1")
+        monkeypatch.delenv("BSL_DIAG_LARGE_FILE_SERIAL_BYTES", raising=False)
+        assert check_module._large_file_serial_bytes() == 2 * 1024 * 1024
+
         files = [
             str(_write_bsl(tmp_path, f"large{i}.bsl", 'Пароль = "секрет123";\n')) for i in range(2)
         ]
@@ -147,6 +169,43 @@ class TestRunChecks:
             ("large0.bsl", "BSL012"),
             ("large1.bsl", "BSL012"),
         ]
+
+    def test_file_pool_retries_after_shutdown(self, tmp_path: Path, monkeypatch) -> None:
+        if "fork" not in check_module.mp.get_all_start_methods():
+            pytest.skip("The large-file process pool requires fork")
+
+        files = [str(_write_bsl(tmp_path, f"large{i}.bsl", "А = 1;")) for i in range(2)]
+        monkeypatch.setenv("BSL_DIAG_LARGE_FILE_SERIAL_BYTES", "1")
+        monkeypatch.setenv("BSL_DIAG_PARALLEL_WORKERS", "4")
+        pool_closed = False
+
+        class FailingPool:
+            def __init__(self, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                nonlocal pool_closed
+                pool_closed = True
+
+            def submit(self, *args, **kwargs):
+                future = Future()
+                future.set_exception(RuntimeError("worker failed"))
+                return future
+
+        def check_after_shutdown(engine, path):
+            assert pool_closed
+            return [_make_diag(path)]
+
+        monkeypatch.setattr(check_module, "ProcessPoolExecutor", FailingPool)
+        monkeypatch.setattr(check_module.DiagnosticEngine, "check_file", check_after_shutdown)
+
+        diags, err = _run_checks(files, select=None, ignore=None, jobs=0)
+
+        assert not err
+        assert [diag.file for diag in diags] == files
 
     def test_no_files_returns_empty(self) -> None:
         diags, err = _run_checks([], select=None, ignore=None, jobs=1)

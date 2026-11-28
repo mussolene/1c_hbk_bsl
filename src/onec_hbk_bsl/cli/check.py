@@ -360,8 +360,8 @@ _PROGRESS_THRESHOLD = 20  # show progress bar only for larger batches
 
 
 def _auto_check_workers() -> int:
-    # Small files stay serial by default. Multiple large files use a separate
-    # fork-only hybrid path that divides the process budget across files/rules.
+    # Small files stay serial by default. Multiple large files can use a
+    # separate fork-only process pool.
     return 1
 
 
@@ -381,11 +381,11 @@ def _check_large_file_in_process(
     select: set[str] | None,
     ignore: set[str] | None,
     engine_kw: dict[str, Any],
-    inner_workers: int,
     use_index: bool,
     index_cwd: str,
 ) -> list[Diagnostic]:
-    os.environ["BSL_DIAG_PARALLEL_WORKERS"] = str(inner_workers)
+    # File workers already provide parallelism. Rule scheduling stays local.
+    os.environ["BSL_DIAG_PARALLEL_RULES"] = "0"
     symbol_index: SymbolIndex | None = None
     if use_index:
         try:
@@ -512,8 +512,7 @@ def _run_checks(
             process_budget = _large_file_process_budget()
             file_workers = min(3, len(large_files), max(1, process_budget // 2))
             if auto_large_file_processes and file_workers > 1:
-                inner_workers = max(1, process_budget // file_workers)
-                fallback_engine: DiagnosticEngine | None = None
+                failed_files: list[tuple[str, Exception]] = []
                 with ProcessPoolExecutor(
                     max_workers=file_workers,
                     mp_context=mp.get_context("fork"),
@@ -527,7 +526,6 @@ def _run_checks(
                             select=select,
                             ignore=per_file_ignore,
                             engine_kw=engine_kw,
-                            inner_workers=inner_workers,
                             use_index=use_index,
                             index_cwd=os.getcwd(),
                         )
@@ -537,18 +535,24 @@ def _run_checks(
                         try:
                             all_diagnostics.extend(future.result())
                         except Exception as exc:
-                            try:
-                                if fallback_engine is None:
-                                    fallback_engine = _make_engine()
-                                all_diagnostics.extend(_check_with_engine(fallback_engine, fp))
-                            except Exception as fallback_exc:
-                                console.print(
-                                    f"[red]Error checking {fp}: {exc}; "
-                                    f"local retry failed: {fallback_exc}[/red]"
-                                )
-                                error_occurred = True
+                            failed_files.append((fp, exc))
+                            continue
                         if task_id is not None and progress_ctx is not None:
                             progress_ctx.advance(task_id)
+                retry_engine: DiagnosticEngine | None = None
+                for fp, exc in failed_files:
+                    try:
+                        if retry_engine is None:
+                            retry_engine = _make_engine()
+                        all_diagnostics.extend(_check_with_engine(retry_engine, fp))
+                    except Exception as retry_exc:
+                        console.print(
+                            f"[red]Error checking {fp}: {exc}; "
+                            f"local retry failed: {retry_exc}[/red]"
+                        )
+                        error_occurred = True
+                    if task_id is not None and progress_ctx is not None:
+                        progress_ctx.advance(task_id)
             else:
                 engine = _make_engine()
                 for fp in large_files:
