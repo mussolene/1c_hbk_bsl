@@ -75,6 +75,7 @@ BSL_EXTENSIONS = {".bsl", ".os"}
 _MIB = 1024 * 1024
 _LARGE_FILE_SERIAL_BYTES = 2 * _MIB
 _ADAPTIVE_FILE_MIN_BYTES = 512 * 1024
+_DEFAULT_CLI_MEMORY_BUDGET_MIB = 768
 _FILE_POOL_PARENT_RESERVE = 128 * _MIB
 _FILE_POOL_WORKER_BASE = 64 * _MIB
 _FILE_POOL_BYTES_PER_SOURCE_BYTE = 80
@@ -230,6 +231,7 @@ def check(
         jobs=cfg.jobs,
         config=cfg,
         use_index=bool(use_index),
+        default_memory_budget_mib=_DEFAULT_CLI_MEMORY_BUDGET_MIB,
     )
 
     if error_occurred:
@@ -425,6 +427,8 @@ def _run_checks(
     config: BslConfig | ResolvedConfig | None = None,
     show_progress: bool = True,
     use_index: bool = False,
+    *,
+    default_memory_budget_mib: int = 0,
 ) -> tuple[list[Diagnostic], bool]:
     """Run checks in parallel (or serial if jobs=1). Returns (diagnostics, error_flag)."""
     from rich.progress import (
@@ -481,10 +485,12 @@ def _run_checks(
     )
     memory_budget = 0
     if auto_large_file_processes:
+        budget_mib = default_memory_budget_mib
         try:
-            memory_budget = max(0, int(os.environ.get("BSL_DIAG_MEMORY_BUDGET_MIB", "0"))) * _MIB
+            budget_mib = int(os.environ.get("BSL_DIAG_MEMORY_BUDGET_MIB", budget_mib))
         except ValueError:
             pass
+        memory_budget = max(0, budget_mib) * _MIB
         if memory_budget:
             large_file_threshold = min(large_file_threshold, _ADAPTIVE_FILE_MIN_BYTES)
 

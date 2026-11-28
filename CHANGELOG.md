@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.57] - 2026-11-28
+
+### Changed
+
+- CLI при `jobs = 0` на системах с `fork` по умолчанию использует адаптивный
+  пул с расчётным бюджетом 768 МиБ. `BSL_DIAG_MEMORY_BUDGET_MIB` позволяет
+  задать другой бюджет, а значение `0` возвращает штатный порог 2 МиБ.
+
 ## [0.8.56] - 2026-11-28
 
 ### Added
@@ -767,7 +775,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.56...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.57...HEAD
+[0.8.57]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.56...v0.8.57
 [0.8.56]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.55...v0.8.56
 [0.8.55]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.54...v0.8.55
 [0.8.54]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.53...v0.8.54

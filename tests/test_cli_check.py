@@ -207,8 +207,20 @@ class TestRunChecks:
         assert not err
         assert [diag.file for diag in diags] == files
 
-    def test_adaptive_file_pool_admits_files_by_memory_budget(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("budget_override", "expected_batches"),
+        [
+            (None, [{"large", "small-a"}, {"medium", "small-b"}]),
+            ("512", [{"large"}, {"medium", "small-a"}, {"small-b"}]),
+        ],
+    )
+    def test_cli_adaptive_file_pool_admits_files_by_memory_budget(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        budget_override: str | None,
+        expected_batches: list[set[str]],
     ) -> None:
         if "fork" not in check_module.mp.get_all_start_methods():
             pytest.skip("The large-file process pool requires fork")
@@ -221,7 +233,10 @@ class TestRunChecks:
                 stream.truncate(size * 1024 * 1024)
             files.append(str(path))
 
-        monkeypatch.setenv("BSL_DIAG_MEMORY_BUDGET_MIB", "512")
+        if budget_override is None:
+            monkeypatch.delenv("BSL_DIAG_MEMORY_BUDGET_MIB", raising=False)
+        else:
+            monkeypatch.setenv("BSL_DIAG_MEMORY_BUDGET_MIB", budget_override)
         monkeypatch.setenv("BSL_DIAG_PARALLEL_WORKERS", "3")
         monkeypatch.delenv("BSL_DIAG_LARGE_FILE_SERIAL_BYTES", raising=False)
         batches = []
@@ -248,11 +263,10 @@ class TestRunChecks:
         monkeypatch.setattr(check_module, "ProcessPoolExecutor", RecordingPool)
         monkeypatch.setattr(check_module, "wait", wait_for_batch)
 
-        diagnostics, err = _run_checks(files, select=None, ignore=None, jobs=0)
-
-        assert not err
-        assert batches == [{"large"}, {"medium", "small-a"}, {"small-b"}]
-        assert {diag.file for diag in diagnostics} == set(files)
+        assert check(files, format="json", exit_zero=True, config=BslConfig({})) == 0
+        assert batches == expected_batches
+        diagnostics = json.loads(capsys.readouterr().out)
+        assert {diag["file"] for diag in diagnostics} == set(files)
 
     def test_no_files_returns_empty(self) -> None:
         diags, err = _run_checks([], select=None, ignore=None, jobs=1)
