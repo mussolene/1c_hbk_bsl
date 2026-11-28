@@ -1095,7 +1095,7 @@ def on_did_save(ls: BslLanguageServer, params: DidSaveTextDocumentParams) -> Non
         if indexed and _diagnostics_enabled():
             _publish_diagnostics(ls, uri, path, expected_generation=generation)
 
-    ls.doc_state.schedule_diagnostics(uri, _run, generation=generation)
+    ls.doc_state.schedule_diagnostics(uri, _run, generation=generation, channel="index")
 
 
 @server.feature(TEXT_DOCUMENT_DID_CLOSE)

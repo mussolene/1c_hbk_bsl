@@ -301,8 +301,9 @@ class DocumentDiagnosticsState:
         self._closed = False
         self.diag_workers: dict[tuple[str, str], object] = {}
         self.diag_pending: dict[tuple[str, str], tuple[int, Callable[[], None]]] = {}
-        self._running_workers = 0
-        self._worker_limit = 2
+        self._jobs_ready = threading.Condition(self.lock)
+        self._index_worker: threading.Thread | None = None
+        self._diagnostics_worker: threading.Thread | None = None
 
     def get_doc(self, uri: str, default: str | None = None) -> str | None:
         with self.lock:
@@ -353,49 +354,74 @@ class DocumentDiagnosticsState:
         generation: int | None = None,
         channel: str = "diagnostics",
     ) -> None:
-        """Bound background work globally, retaining only the latest URI/channel job."""
-        with self.lock:
+        """Keep the latest job per URI and channel, with one owner for index writes."""
+        with self._jobs_ready:
             current_generation = self.doc_generations.get(uri, 0)
             if self._closed or (generation is not None and current_generation != generation):
                 return
             self.diag_pending[(uri, channel)] = (current_generation, action)
-            if self._running_workers >= self._worker_limit or not any(
-                key not in self.diag_workers for key in self.diag_pending
-            ):
-                return
-            self._running_workers += 1
+            if self._index_worker is None:
+                self._index_worker = threading.Thread(
+                    target=self._run_jobs,
+                    kwargs={"can_write_index": True},
+                    daemon=True,
+                    name="bsl-lsp-index",
+                )
+                self._index_worker.start()
+            if channel != "index" and self._diagnostics_worker is None:
+                self._diagnostics_worker = threading.Thread(
+                    target=self._run_jobs,
+                    kwargs={"can_write_index": False},
+                    daemon=True,
+                    name="bsl-lsp-diagnostics",
+                )
+                self._diagnostics_worker.start()
+            self._jobs_ready.notify_all()
 
-        def work() -> None:
-            while True:
-                with self.lock:
+    def _run_jobs(self, *, can_write_index: bool) -> None:
+        while True:
+            with self._jobs_ready:
+                while not self._closed:
                     key = next(
-                        (key for key in self.diag_pending if key not in self.diag_workers), None
+                        (
+                            key
+                            for key in self.diag_pending
+                            if key not in self.diag_workers
+                            and (can_write_index or key[1] != "index")
+                        ),
+                        None,
                     )
-                    if key is None:
-                        self._running_workers -= 1
-                        return
-                    generation, action = self.diag_pending.pop(key)
-                    if self._closed or self.doc_generations.get(key[0], 0) != generation:
-                        continue
-                    token = object()
-                    self.diag_workers[key] = token
-                try:
-                    action()
-                except Exception:
-                    logging.getLogger(__name__).exception(
-                        "LSP: diagnostics worker failed for %s", key[0]
-                    )
-                finally:
-                    with self.lock:
-                        if self.diag_workers.get(key) is token:
-                            self.diag_workers.pop(key, None)
+                    if key is not None:
+                        break
+                    self._jobs_ready.wait()
+                else:
+                    return
 
-        threading.Thread(target=work, daemon=True, name="bsl-lsp-diagnostics").start()
+                generation, action = self.diag_pending.pop(key)
+                if self.doc_generations.get(key[0], 0) != generation:
+                    del action
+                    continue
+                token = object()
+                self.diag_workers[key] = token
+            try:
+                action()
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "LSP: diagnostics worker failed for %s", key[0]
+                )
+            finally:
+                # A sleeping worker must not retain the document snapshot captured by the job.
+                del action
+                with self._jobs_ready:
+                    if self.diag_workers.get(key) is token:
+                        self.diag_workers.pop(key, None)
+                    self._jobs_ready.notify_all()
 
     def close(self) -> None:
         """Release document jobs and wake waiters without joining expensive work."""
-        with self.lock:
+        with self._jobs_ready:
             self._closed = True
+            self._jobs_ready.notify_all()
             for uri in tuple(
                 set(self.docs)
                 | {key[0] for key in self.diag_workers}

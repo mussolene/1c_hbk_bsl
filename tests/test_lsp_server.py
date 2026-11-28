@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import create_autospec
 
+import pytest
+
 # ---------------------------------------------------------------------------
 # URI helpers
 # ---------------------------------------------------------------------------
@@ -246,7 +248,7 @@ class TestDocumentDiagnosticsState:
                 generation=generation,
             )
         state.schedule_diagnostics("file:///1.bsl", finished.set, channel="index")
-        assert state._running_workers == state._worker_limit == 2
+        assert len(state.diag_workers) == 1  # The closed URI released its job key.
         assert len(state.diag_pending) == 2
         assert calls == []
         release.set()
@@ -254,6 +256,34 @@ class TestDocumentDiagnosticsState:
         assert scope_finished.wait(5)
         assert calls == [99]
         state.close()
+
+    def test_index_jobs_reuse_one_thread_across_documents(self) -> None:
+        import threading
+
+        from onec_hbk_bsl.lsp.document_state import DocumentDiagnosticsState
+
+        state = DocumentDiagnosticsState()
+        writers = []
+        try:
+            for number in range(8):
+                uri = f"file:///{number}.bsl"
+                generation = state.set_doc(uri, "content")
+                indexed = threading.Event()
+
+                def record_writer(done=indexed):
+                    writers.append(threading.current_thread())
+                    done.set()
+
+                state.schedule_diagnostics(
+                    uri, record_writer, channel="index", generation=generation
+                )
+                assert indexed.wait(5)
+                state.close_document(uri)
+            assert len(set(writers)) == 1
+        finally:
+            state.close()
+        writers[0].join(timeout=5)
+        assert not writers[0].is_alive()
 
     def test_latest_job_is_bounded_and_close_wakes_waiters(self) -> None:
         import threading
@@ -1110,7 +1140,7 @@ class TestPublishDiagnostics:
             text = f"content{number}"
             ls.doc_state.set_doc(uri, text)
             srv._schedule_local_scope_cache(ls, uri, text)
-        assert ls.doc_state._running_workers == 1 and len(ls.doc_state.diag_pending) == 1
+        assert len(ls.doc_state.diag_workers) == 1 and len(ls.doc_state.diag_pending) == 1
         release.set()
         assert finished.wait(5)
         assert contents == ["first", "content99"]
@@ -1529,55 +1559,48 @@ class TestPublishDiagnostics:
     def test_large_pull_diagnostics_returns_immediately_and_refreshes(
         self, tmp_path: Path, monkeypatch
     ) -> None:
+        import threading
         from unittest.mock import MagicMock
 
         from lsprotocol.types import DocumentDiagnosticParams, TextDocumentIdentifier
 
         from onec_hbk_bsl.lsp import server as srv
-        from onec_hbk_bsl.lsp.server import BslLanguageServer, _path_to_uri, on_document_diagnostic
 
-        captured: dict[str, object] = {}
+        started, release, refreshed = threading.Event(), threading.Event(), threading.Event()
 
-        class _CapturedThread:
-            def __init__(self, target, args=(), kwargs=None, daemon=None, name=None):
-                captured["target"] = target
-                captured["args"] = args
-                captured["kwargs"] = kwargs or {}
+        def build(*_args, **_kwargs):
+            started.set()
+            assert release.wait(5)
+            return []
 
-            def start(self):
-                captured["started"] = True
-
+        build_diagnostics = MagicMock(side_effect=build)
         monkeypatch.setattr(srv, "_ASYNC_PULL_DIAGNOSTICS_MIN_BYTES", 1)
-        monkeypatch.setattr(srv.threading, "Thread", _CapturedThread)
-        monkeypatch.setattr(srv, "_build_lsp_diagnostics_inner", MagicMock(return_value=[]))
-
+        monkeypatch.setattr(srv, "_build_lsp_diagnostics_inner", build_diagnostics)
         monkeypatch.setenv("INDEX_DB_PATH", str(tmp_path / "idx.sqlite"))
         bsl = tmp_path / "large.bsl"
         content = "Процедура Тест()\nКонецПроцедуры\n"
         bsl.write_text(content, encoding="utf-8")
-        uri = _path_to_uri(str(bsl))
+        uri = bsl.as_uri()
 
-        ls = BslLanguageServer()
+        ls = srv.BslLanguageServer()
         ls.client_pull_diagnostics = True
         ls.client_diagnostic_refresh = True
-        ls.workspace_diagnostic_refresh = create_autospec(
-            ls.workspace_diagnostic_refresh, return_value=None
-        )  # type: ignore[method-assign]
-        ls._docs[uri] = content
-
+        refresh = MagicMock(side_effect=lambda _params: refreshed.set())
+        ls.workspace_diagnostic_refresh = refresh
+        ls.doc_state.set_doc(uri, content)
         params = DocumentDiagnosticParams(text_document=TextDocumentIdentifier(uri=uri))
-        report = on_document_diagnostic(ls, params)
 
-        assert report.items == []
-        assert captured["started"] is True
-        srv._build_lsp_diagnostics_inner.assert_not_called()
-
-        target = captured["target"]
-        assert callable(target)
-        target()
-
-        srv._build_lsp_diagnostics_inner.assert_called_once()
-        ls.workspace_diagnostic_refresh.assert_called_once_with(None)
+        try:
+            assert srv.on_document_diagnostic(ls, params).items == []
+            assert started.wait(5)
+            refresh.assert_not_called()
+            release.set()
+            assert refreshed.wait(5)
+            build_diagnostics.assert_called_once()
+            refresh.assert_called_once_with(None)
+        finally:
+            release.set()
+            ls.close()
 
 
 # ---------------------------------------------------------------------------
@@ -1643,6 +1666,17 @@ class TestLastIdentifier:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def inline_document_jobs(monkeypatch) -> None:
+    """Exercise handlers synchronously while leaving worker lifecycle tests on real threads."""
+    from onec_hbk_bsl.lsp.document_state import DocumentDiagnosticsState
+
+    def run_inline(self, uri, action, *, generation=None, channel="diagnostics"):
+        action()
+
+    monkeypatch.setattr(DocumentDiagnosticsState, "schedule_diagnostics", run_inline)
+
+
 class TestHandlerFunctions:
     """Call the LSP handler functions directly with mock params."""
 
@@ -1652,29 +1686,20 @@ class TestHandlerFunctions:
         assert _allow_sync_local_scope_parse("А = 1;\n")
         assert not _allow_sync_local_scope_parse("А" * 1_000_001)
 
-    def test_large_document_uses_background_local_scope_cache(self, tmp_path, monkeypatch) -> None:
-        import threading
+    def test_large_document_uses_background_local_scope_cache(
+        self, tmp_path, monkeypatch, inline_document_jobs
+    ) -> None:
         from unittest.mock import MagicMock
 
         from onec_hbk_bsl.lsp.server import on_definition, on_did_open, on_hover
 
-        class _SyncThread:
-            def __init__(self, target, args=(), kwargs=None, daemon=None, name=None):
-                self._target = target
-                self._args = args
-                self._kwargs = kwargs or {}
-
-            def start(self):
-                self._target(*self._args, **self._kwargs)
-
-        monkeypatch.setattr(threading, "Thread", _SyncThread)
-
+        monkeypatch.setattr("onec_hbk_bsl.lsp.server._SYNC_LOCAL_SCOPE_PARSE_MAX_BYTES", 100)
         ls = self._make_server(tmp_path, monkeypatch)
         ls.client_pull_diagnostics = True
         uri = "file:///large.bsl"
         content = (
             "Процедура Большая(Параметр)\n"
-            + ("// длинный комментарий\n" * 60_000)
+            + ("// длинный комментарий\n" * 60)
             + "    Параметр = Параметр;\n"
             + "КонецПроцедуры\n"
         )
@@ -1697,32 +1722,19 @@ class TestHandlerFunctions:
         assert definition[0].target_selection_range.start.line == 0
 
     def test_large_document_code_lens_reuses_parsed_document_cache(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, inline_document_jobs
     ) -> None:
-        import threading
         from unittest.mock import MagicMock
 
         from onec_hbk_bsl.lsp.server import on_code_lens, on_did_open
         from onec_hbk_bsl.parser.bsl_parser import BslParser
 
-        class _SyncThread:
-            def __init__(self, target, args=(), kwargs=None, daemon=None, name=None):
-                self._target = target
-                self._args = args
-                self._kwargs = kwargs or {}
-
-            def start(self):
-                self._target(*self._args, **self._kwargs)
-
-        monkeypatch.setattr(threading, "Thread", _SyncThread)
-
+        monkeypatch.setattr("onec_hbk_bsl.lsp.server._SYNC_LOCAL_SCOPE_PARSE_MAX_BYTES", 100)
         ls = self._make_server(tmp_path, monkeypatch)
         ls.client_pull_diagnostics = True
         uri = "file:///large.bsl"
         content = (
-            "Процедура Большая(Параметр)\n"
-            + ("// длинный комментарий\n" * 60_000)
-            + "КонецПроцедуры\n"
+            "Процедура Большая(Параметр)\n" + ("// длинный комментарий\n" * 60) + "КонецПроцедуры\n"
         )
         open_params = MagicMock()
         open_params.text_document.uri = uri
@@ -1916,22 +1928,12 @@ class TestHandlerFunctions:
 
         assert [symbol.name for symbol in symbols] == ["НовоеИмя"]
 
-    def test_on_did_save_publishes_diagnostics(self, tmp_path, monkeypatch) -> None:
-        import threading
+    def test_on_did_save_publishes_diagnostics(
+        self, tmp_path, monkeypatch, inline_document_jobs
+    ) -> None:
         from unittest.mock import MagicMock
 
         from onec_hbk_bsl.lsp.server import _path_to_uri, on_did_save
-
-        # Run background threads synchronously so the assertion fires in time
-        class _SyncThread:
-            def __init__(self, target, args=(), kwargs=None, daemon=None, name=None):
-                self._target = target
-                self._args = args
-
-            def start(self):
-                self._target(*self._args)
-
-        monkeypatch.setattr(threading, "Thread", _SyncThread)
 
         ls = self._make_server(tmp_path, monkeypatch)
         bsl = tmp_path / "module.bsl"
@@ -1965,22 +1967,12 @@ class TestHandlerFunctions:
         assert ls._docs[params.text_document.uri] == "А = 2;\n"
 
     def test_on_did_save_with_diagnostics_disabled_still_updates_index(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, inline_document_jobs
     ) -> None:
-        import threading
         from unittest.mock import MagicMock
 
         from onec_hbk_bsl.lsp.server import _path_to_uri, on_did_save
 
-        class _SyncThread:
-            def __init__(self, target, args=(), kwargs=None, daemon=None, name=None):
-                self._target = target
-                self._args = args
-
-            def start(self):
-                self._target(*self._args)
-
-        monkeypatch.setattr(threading, "Thread", _SyncThread)
         monkeypatch.setenv("BSL_DIAGNOSTICS_ENABLED", "false")
         ls = self._make_server(tmp_path, monkeypatch)
         ls.client_pull_diagnostics = True
@@ -1997,24 +1989,13 @@ class TestHandlerFunctions:
         ls.text_document_publish_diagnostics.assert_not_called()
 
     def test_pull_diagnostics_indexes_from_snapshot_once_without_index_file(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, inline_document_jobs
     ) -> None:
-        import threading
         from unittest.mock import MagicMock
 
         from lsprotocol.types import DocumentDiagnosticParams, TextDocumentIdentifier
 
         from onec_hbk_bsl.lsp.server import _path_to_uri, on_document_diagnostic
-
-        class _SyncThread:
-            def __init__(self, target, args=(), kwargs=None, daemon=None, name=None):
-                self._target = target
-                self._args = args
-
-            def start(self):
-                self._target(*self._args)
-
-        monkeypatch.setattr(threading, "Thread", _SyncThread)
 
         ls = self._make_server(tmp_path, monkeypatch)
         ls.client_pull_diagnostics = True
