@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.58] - 2026-11-28
+
+### Fixed
+
+- BSL256 проверяет объявления переменных уровня модуля и отдаёт приоритет
+  точным словарным исключениям.
+- BSL234 отличает обычные квалифицированные колонки и имена источников запроса
+  от разыменования ссылок.
+- BSL215 находит устаревшие описания параметров у методов без параметров.
+- BSL065 учитывает корректное описание возвращаемого значения с отступом
+  больше четырёх пробелов.
+
 ## [0.8.57] - 2026-11-28
 
 ### Changed
@@ -775,7 +787,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.57...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.58...HEAD
+[0.8.58]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.57...v0.8.58
 [0.8.57]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.56...v0.8.57
 [0.8.56]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.55...v0.8.56
 [0.8.55]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.54...v0.8.55

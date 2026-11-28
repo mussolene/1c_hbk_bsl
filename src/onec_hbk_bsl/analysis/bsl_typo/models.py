@@ -12,6 +12,7 @@ class BslTypoConfig:
     language_short: str
     words_to_ignore: frozenset[str]
     min_word_length: int = 3
+    exact_words_to_ignore: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

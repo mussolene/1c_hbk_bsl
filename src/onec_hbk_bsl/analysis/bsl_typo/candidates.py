@@ -350,6 +350,8 @@ def _identifier_typo_context_ok(node: Any) -> bool:
         return False
     if parent.type in ("var_definition", "var_statement"):
         return True
+    if parent.type == "variable_spec":
+        return parent.child_by_field_name("name") == node
     cur = parent
     while cur is not None:
         if cur.type in ("procedure_definition", "function_definition"):

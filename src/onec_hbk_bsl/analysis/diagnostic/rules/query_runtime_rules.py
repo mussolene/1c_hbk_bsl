@@ -9,7 +9,7 @@ from onec_hbk_bsl.analysis.diagnostic.rules.module_structure_rules import (
     is_split_module_fragment,
 )
 from onec_hbk_bsl.analysis.document_snapshot import _parse_sdbl_query_text
-from onec_hbk_bsl.analysis.sdbl_cst import QUERY_METADATA_ROOTS
+from onec_hbk_bsl.analysis.sdbl_cst import QUERY_METADATA_ROOTS, query_source_uses
 
 
 def _diag_module() -> Any:
@@ -273,7 +273,6 @@ def run_bsl234_query_nested_fields_by_dot(
         return "".join(chars)
 
     seen: set[tuple[int, int, str]] = set()
-    in_group_by = False
     in_where = False
 
     def add_diag(line_no: int, start: int, end: int) -> None:
@@ -295,6 +294,22 @@ def run_bsl234_query_nested_fields_by_dot(
 
     if query_blocks is None:
         return []
+    source_positions: set[tuple[int, int]] = set()
+    virtual_parameter_fields: set[tuple[int, int]] = set()
+    for block in query_blocks:
+        root = getattr(getattr(block, "sdbl_tree", None), "root_node", None)
+        if root is None:
+            continue
+        for source in query_source_uses(root):
+            line_idx, col = block.original_lsp_position(*source.node.start_point)
+            source_positions.add((line_idx + 1, col))
+        for parameters in _iter_nodes(root, "virtual_table_parameters"):
+            query = _ancestor_of_type(parameters, "query")
+            for field in _iter_nodes(parameters, "dotted_identifier"):
+                if _ancestor_of_type(field, "query") == query:
+                    line_idx, col = block.original_lsp_position(*field.start_point)
+                    virtual_parameter_fields.add((line_idx + 1, col))
+
     content_lines = [
         (line_no, lines[line_no - 1], head)
         for block in query_blocks
@@ -309,27 +324,22 @@ def run_bsl234_query_nested_fields_by_dot(
 
     for line_no, line, query_text in content_lines:
         if not query_text:
-            in_group_by = False
             in_where = False
             continue
         masked = mask_metadata_literal_calls(line)
         if re.match(r"^(?:ВЫБРАТЬ|SELECT)\b", query_text, re.IGNORECASE):
-            in_group_by = False
             in_where = False
         if re.match(r"^(?:СГРУППИРОВАТЬ\s+ПО|GROUP\s+BY)\b", query_text, re.IGNORECASE):
-            in_group_by = True
             in_where = False
             continue
         if re.match(r"^(?:ГДЕ|WHERE)\b", query_text, re.IGNORECASE):
             in_where = True
-            in_group_by = False
             continue
         if re.match(
             r"^(?:ИЗ|FROM|УПОРЯДОЧИТЬ\s+ПО|ORDER\s+BY|ИТОГИ|TOTALS|;)\b",
             query_text,
             re.IGNORECASE,
         ):
-            in_group_by = False
             in_where = False
 
         if in_where:
@@ -341,22 +351,12 @@ def run_bsl234_query_nested_fields_by_dot(
 
         if re.search(r"\)\s+(?:В|IN)\b", masked, re.IGNORECASE):
             for match in one_dot_chain_re.finditer(masked):
-                root = match.group(1).split(".", 1)[0].casefold()
-                if root in QUERY_METADATA_ROOTS:
-                    continue
-                add_diag(line_no, match.start(1), match.end(1))
-
-        if in_group_by:
-            for match in one_dot_chain_re.finditer(masked):
-                root = match.group(1).split(".", 1)[0].casefold()
-                if not ("обороты" in root or "turnovers" in root):
-                    continue
-                trailing = masked[match.end(1) :]
-                if re.match(r"^\s+(?:КАК|AS)\b", trailing, re.IGNORECASE):
-                    continue
-                add_diag(line_no, match.start(1), match.end(1))
+                if (line_no, match.start(1)) in virtual_parameter_fields:
+                    add_diag(line_no, match.start(1), match.end(1))
 
         for match in chain_re.finditer(masked):
+            if (line_no, match.start(1)) in source_positions:
+                continue
             chain = match.group(1)
             trailing = masked[match.end(1) :]
             if re.match(r"^\s+(?:КАК|AS)\b", trailing, re.IGNORECASE):

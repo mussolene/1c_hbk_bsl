@@ -274,7 +274,7 @@ class TestBsl208Bsl256MixedScriptVsTypo:
         assert diags[0].line == 2
         assert diags[0].message == 'Возможная опечатка в "Поздниее"'
 
-    def test_bslls_typo_forces_reference_fragment_and_reports_next(
+    def test_bslls_typo_skips_exact_reference_exception_and_reports_next(
         self, tmp_path: Path, monkeypatch
     ) -> None:
         monkeypatch.setattr(
@@ -290,7 +290,7 @@ class TestBsl208Bsl256MixedScriptVsTypo:
             for d in DiagnosticEngine(select={"BSL256"}).check_file(str(path))
             if d.code == "BSL256"
         ]
-        assert {d.message for d in diags} == {'Возможная опечатка в "Сис"'}
+        assert {d.message for d in diags} == {'Возможная опечатка в "Атмена"'}
 
     def test_bslls_typo_skips_multiline_string_tokens(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -380,7 +380,7 @@ class TestBsl208Bsl256MixedScriptVsTypo:
             if d.code == "BSL256"
         ]
         messages = {d.message for d in diags}
-        assert messages == {'Возможная опечатка в "Кор"', 'Возможная опечатка в "Физлица"'}
+        assert messages == {'Возможная опечатка в "Кор"'}
 
     def test_bslls_typo_skips_generic_domain_terms(self, tmp_path: Path) -> None:
         content = (

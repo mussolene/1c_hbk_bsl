@@ -56,11 +56,12 @@ def load_typo_config_ru() -> BslTypoConfig:
     props = _parse_bslls_properties(_load_bslls_typo_properties_text())
     exceptions_raw = props.get("diagnosticExceptions", "")
     collapsed = re.sub(r"\s+", "", exceptions_raw)
-    ignore_set = frozenset(w.casefold() for w in collapsed.split(",") if w)
+    exact_words_to_ignore = frozenset(word for word in collapsed.split(",") if word)
     return BslTypoConfig(
         message_fmt=props.get("diagnosticMessage", 'Возможная опечатка в "%s"'),
         language_short=props.get("diagnosticLanguage", "ru").strip().lower(),
-        words_to_ignore=ignore_set,
+        words_to_ignore=frozenset(word.casefold() for word in exact_words_to_ignore),
+        exact_words_to_ignore=exact_words_to_ignore,
     )
 
 
@@ -202,6 +203,9 @@ def _iter_candidate_parts(
         ):
             continue
         for part in split_by_character_type_camel_case(candidate.text):
+            # Explicit dictionary exceptions take precedence over forced tokens.
+            if part in cfg.exact_words_to_ignore:
+                continue
             normalized = part.casefold()
             forced = normalized in KNOWN_TYPO_TOKENS
             if candidate.kind == "method" and not forced:

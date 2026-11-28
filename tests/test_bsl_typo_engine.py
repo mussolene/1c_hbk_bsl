@@ -133,6 +133,27 @@ def test_typo_candidates_from_materialized_nodes_match_tree_walk() -> None:
     assert materialized == walked
 
 
+def test_typo_reports_each_module_variable_in_a_shared_declaration(tmp_path) -> None:
+    path = tmp_path / "Module.bsl"
+    path.write_text(
+        "Перем ПоздниееПодтверждение, ВаринатыОплаты;\n"
+        "Перем ПравильныйВариант;\n"
+        "Процедура Тест()\n"
+        "    Перем ПоздниееПодтверждение;\n"
+        '    Сообщить("Поздниее");\n'
+        "КонецПроцедуры\n",
+        encoding="utf-8",
+    )
+
+    diagnostics = DiagnosticEngine(select={"BSL256"}).check_file(str(path))
+    assert [(d.line, d.character, d.end_character, d.message) for d in diagnostics] == [
+        (1, 6, 27, 'Возможная опечатка в "Поздниее"'),
+        (1, 29, 43, 'Возможная опечатка в "Варинаты"'),
+        (4, 10, 31, 'Возможная опечатка в "Поздниее"'),
+        (5, 13, 23, 'Возможная опечатка в "Поздниее"'),
+    ]
+
+
 def test_repeated_typo_fragment_emits_one_diagnostic(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         "onec_hbk_bsl.analysis.bslls_typo.default_spell_fn",
@@ -148,6 +169,25 @@ def test_repeated_typo_fragment_emits_one_diagnostic(tmp_path, monkeypatch) -> N
 
     assert len(diagnostics) == 1
     assert diagnostics[0].code == "BSL256"
+
+
+def test_typo_respects_dictionary_exceptions_before_forced_tokens(tmp_path) -> None:
+    path = tmp_path / "Module.bsl"
+    path.write_text(
+        "Процедура Перезаполнить()\n"
+        '    Сообщить("Перезаполнить документ");\n'
+        '    Сообщить("Перезаполнить многострочность");\n'
+        '    Сообщить("Многострочность");\n'
+        '    Сообщить("Перезаполнить Варинаты");\n'
+        "КонецПроцедуры\n",
+        encoding="utf-8",
+    )
+
+    diagnostics = DiagnosticEngine(select={"BSL256"}).check_file(str(path))
+    assert [(d.line, d.message) for d in diagnostics] == [
+        (3, 'Возможная опечатка в "многострочность"'),
+        (5, 'Возможная опечатка в "Варинаты"'),
+    ]
 
 
 def test_distinct_typo_fragments_in_one_candidate_emit_one_diagnostic(

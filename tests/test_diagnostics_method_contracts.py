@@ -214,10 +214,14 @@ class TestBsl215MissingParameterDescriptionParity:
             // Параметр1 - Строка - описание
             // Параметр2 - Строка - описание
             Функция Пример()
+                Возврат "";
             КонецФункции
         """
         diags = [d for d in _check(content, tmp_path, select={"BSL215"}) if d.code == "BSL215"]
-        assert not diags
+        assert [(d.line, d.character, d.end_character, d.message_args) for d in diags] == [
+            (5, 8, 14, ("Параметр1, Параметр2",))
+        ]
+        assert diags[0].message_variant == "missingInSignature"
 
     def test_documented_param_order_matches_bslls(self, tmp_path: Path) -> None:
         content = """\

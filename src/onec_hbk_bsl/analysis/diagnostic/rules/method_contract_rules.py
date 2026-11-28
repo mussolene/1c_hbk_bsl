@@ -463,7 +463,7 @@ def run_bsl215_missing_parameter_description(
             else:
                 seen_actual_docs.add(pcf)
         extra.extend(stale_reference_entries)
-        if extra and actual_params_cf:
+        if extra:
             diags.append(
                 _diag.Diagnostic(
                     file=path,

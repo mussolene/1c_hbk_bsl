@@ -2173,6 +2173,28 @@ class TestBsl054ModuleLevelVariable:
 
 # BSL234 — TestBsl234QueryNestedFieldsByDot
 class TestBsl234QueryNestedFieldsByDot:
+    def test_metadata_table_part_without_alias_is_not_a_field(self, tmp_path: Path) -> None:
+        content = """\
+            Запрос.Текст = "ВЫБРАТЬ *
+            |ИЗ Документ.Продажа.Товары";
+        """
+        assert _check(content, tmp_path, select={"BSL234"}) == []
+
+    def test_in_tuple_and_group_by_do_not_dereference_qualified_columns(
+        self, tmp_path: Path
+    ) -> None:
+        content = """\
+            Запрос.Текст = "ВЫБРАТЬ
+            |   Обороты.Поле, Обороты.Ключ
+            |ИЗ ВТ КАК Обороты
+            |ГДЕ
+            |   (Обороты.Поле, Обороты.Ключ) В
+            |       (ВЫБРАТЬ Доп.Поле, Доп.Ключ ИЗ ВТДоп КАК Доп)
+            |СГРУППИРОВАТЬ ПО
+            |   Обороты.Поле, Обороты.Ключ";
+        """
+        assert _check(content, tmp_path, select={"BSL234"}) == []
+
     def test_query_nested_field_without_alias_reports(self, tmp_path: Path) -> None:
         content = """\
             Запрос = Новый Запрос(
@@ -2191,7 +2213,7 @@ class TestBsl234QueryNestedFieldsByDot:
     ) -> None:
         content = """\
             Запрос.Текст =
-            "ВЫБРАТЬ
+            "ВЫБРАТЬ *
             |ИЗ
             |   РегистрНакопления.РасчетыСКлиентами.Обороты(
             |       &НачалоПериода,
@@ -2907,6 +2929,17 @@ class TestBsl064ProcedureReturnsValue:
 
 # BSL065 — TestBsl065MissingReturnedValueDescription
 class TestBsl065MissingReturnedValueDescription:
+    def test_indented_return_description_is_valid(self, tmp_path: Path) -> None:
+        content = """\
+            // Описание функции.
+            // Возвращаемое значение:
+            //     Число - результат.
+            Функция Пример()
+                Возврат 1;
+            КонецФункции
+        """
+        assert _check(content, tmp_path, select={"BSL065"}) == []
+
     def test_function_without_return_description_detected(self, tmp_path: Path) -> None:
         content = """\
             // Описание функции

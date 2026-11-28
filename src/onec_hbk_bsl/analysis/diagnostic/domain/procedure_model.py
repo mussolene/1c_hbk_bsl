@@ -320,7 +320,7 @@ class ProcedureModel:
                 if re.match(r"^\s*//\s*(?:См\.|See)\s+\S", cl, re.IGNORECASE):
                     has_valid_return_entry = True
                     break
-                entry = re.match(r"^\s*//[ \t]{1,4}(?P<text>\S.*)$", cl)
+                entry = re.match(r"^\s*//[ \t]+(?P<text>\S.*)$", cl)
                 if not entry:
                     continue
                 text = entry.group("text").strip()
