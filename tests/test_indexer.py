@@ -1652,16 +1652,30 @@ class TestIndexScopeAndLifecycle:
 
     def test_checkpoint_and_compact_reclaim_wal(self, tmp_path: Path) -> None:
         db = tmp_path / "compact.sqlite"
+        wal = db.with_name(f"{db.name}-wal")
         idx = SymbolIndex(str(db))
-        for i in range(50):
-            idx.upsert_file(f"/workspace/{i}.bsl", SAMPLE_SYMBOLS, SAMPLE_CALLS)
-        idx.remove_file("/workspace/1.bsl")
+        try:
+            with idx.bulk_write():
+                for i in range(250):
+                    idx.upsert_file(f"/workspace/{i}.bsl", SAMPLE_SYMBOLS, SAMPLE_CALLS)
+            with idx.bulk_write():
+                for i in range(1, 250):
+                    idx.remove_file(f"/workspace/{i}.bsl")
 
-        checkpoint = idx.checkpoint(truncate=True)
-        compact = idx.compact()
+            assert wal.stat().st_size > 0
+            checkpoint = idx.checkpoint(truncate=True)
+            assert checkpoint == {"busy": 0, "log_pages": 0, "checkpointed_pages": 0}
+            assert wal.stat().st_size == 0
 
-        assert checkpoint["busy"] == 0
-        assert compact["after_bytes"] <= compact["before_bytes"]
+            compact = idx.compact()
+
+            assert compact["reclaimed_bytes"] > 0
+            assert wal.stat().st_size == 0
+            assert idx.get_stats()["file_count"] == 1
+            assert len(idx.find_symbol("ОбработатьЗаказ")) == 1
+            assert len(idx.find_callers("ВалидироватьСтроки")) == 1
+        finally:
+            idx.close()
 
 
 # ---------------------------------------------------------------------------
