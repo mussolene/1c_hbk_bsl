@@ -62,17 +62,23 @@ jobs:
             ./.venv/bin/python -m pytest --version
             echo "PYTHONHASHSEED=${PYTHONHASHSEED}"
           } > .artifacts/environment.txt
-      - name: External BSLLS fixture status
+      - name: Check out BSLLS rc.10 fixtures
         if: matrix.python-version == '3.12'
+        uses: actions/checkout@v6
+        with:
+          repository: 1c-syntax/bsl-language-server
+          ref: b14ef86843e8af6e2607c34941be827e0ce9ff19
+          path: .tmp/external-fixtures/bsl-language-server
+          persist-credentials: false
+      - name: External BSLLS fixture parity
+        if: matrix.python-version == '3.12'
+        shell: bash
+        env:
+          BSLLS_SOURCE_ROOT: ${{ github.workspace }}/.tmp/external-fixtures/bsl-language-server
         run: |
           mkdir -p .artifacts
-          if [[ -d .tmp/external-fixtures/bsl-language-server ]]; then
-            ./.venv/bin/python -m pytest -q -m external_bslls \
-              --no-cov | tee .artifacts/external-bslls.log
-            echo "external_bslls=available" > .artifacts/external-bslls-status.txt
-          else
-            echo "external_bslls=unavailable" | tee .artifacts/external-bslls-status.txt
-          fi
+          ./.venv/bin/python -m pytest -q -rx -m external_bslls --no-cov \
+            --junitxml=.artifacts/external-bslls.xml | tee .artifacts/external-bslls.log
       - name: Frozen extension dependencies and behavior tests
         if: matrix.python-version == '3.12'
         working-directory: vscode-extension
@@ -99,7 +105,7 @@ jobs:
             --baseline benchmarks/performance-baseline-v1.json \
             --check
       - name: Upload quality evidence
-        if: matrix.python-version == '3.12'
+        if: always() && matrix.python-version == '3.12'
         uses: actions/upload-artifact@v6
         with:
           name: quality-evidence

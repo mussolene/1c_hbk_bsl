@@ -303,6 +303,90 @@ def test_bsl148_terminal_loop_with_guaranteed_body_return_is_not_reported(
     assert diags == []
 
 
+@pytest.mark.parametrize(
+    ("loop_tail", "function_tail", "reported_by_default"),
+    [
+        ("", "", False),
+        ("", "    // Конец поиска\n", False),
+        ("        Прервать;\n", "", True),
+        ("", "    ЗавершитьПоиск();\n", True),
+        ("        Пока Проверить() Цикл\n            Прервать;\n        КонецЦикла;\n", "", False),
+    ],
+)
+def test_bsl148_terminal_top_level_loop_respects_loop_assumption(
+    tmp_path: Path, loop_tail: str, function_tail: str, reported_by_default: bool
+) -> None:
+    path = tmp_path / "terminal_loop.bsl"
+    path.write_text(
+        "Функция Найти(Коллекция, Поиск)\n"
+        "    Для Каждого Элемент Из Коллекция Цикл\n"
+        "        Если Элемент = Поиск Тогда\n"
+        "            Возврат Элемент;\n"
+        "        КонецЕсли;\n"
+        f"{loop_tail}"
+        "    КонецЦикла;\n"
+        f"{function_tail}"
+        "КонецФункции\n",
+        encoding="utf-8",
+    )
+
+    for assume_executed, reported in ((True, reported_by_default), (False, True)):
+        engine = DiagnosticEngine(
+            select={"BSL148"},
+            bsl148_loops_executed_at_least_once=assume_executed,
+        )
+        diags = engine.check_file(str(path))
+        assert [(d.line, d.character, d.end_character) for d in diags] == (
+            [(1, 8, 13)] if reported else []
+        )
+
+
+@pytest.mark.parametrize(
+    ("loop_header", "loop_body"),
+    [
+        (
+            "Для Каждого Элемент Из Коллекция Цикл",
+            "Если Флаг Тогда\n            Прервать;\n        КонецЕсли;\n        Возврат Элемент;",
+        ),
+        (
+            "Пока Истина Цикл",
+            "Если Флаг Тогда\n            Возврат 1;\n        КонецЕсли;\n        Прервать;",
+        ),
+    ],
+)
+def test_bsl148_break_exits_loop_with_return(tmp_path: Path, loop_header: str, loop_body: str):
+    path = tmp_path / "break_with_return.bsl"
+    path.write_text(
+        "Функция Найти(Коллекция, Флаг)\n"
+        f"    {loop_header}\n"
+        f"        {loop_body}\n"
+        "    КонецЦикла;\n"
+        "КонецФункции\n",
+        encoding="utf-8",
+    )
+
+    for assume_executed in (True, False):
+        engine = DiagnosticEngine(
+            select={"BSL148"},
+            bsl148_loops_executed_at_least_once=assume_executed,
+        )
+        assert [d.line for d in engine.check_file(str(path))] == [1]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Возврат 1;\nПрервать;",
+        "Если Флаг Тогда\nВозврат 1;\nПрервать;\nКонецЕсли;",
+    ],
+)
+def test_bsl148_ignores_break_after_return_in_same_block(tmp_path: Path, body: str) -> None:
+    path = tmp_path / "unreachable_break.bsl"
+    content = f"Функция Найти(Флаг)\nПока Истина Цикл\n{body}\nКонецЦикла;\nКонецФункции"
+
+    assert DiagnosticEngine(select={"BSL148"}).check_content(str(path), content) == []
+
+
 def test_bsl148_preprocessor_branches_with_total_returns_are_not_reported(
     tmp_path: Path,
 ) -> None:

@@ -9,6 +9,8 @@ from typing import Any
 
 from onec_hbk_bsl.analysis.lsp_positions import utf8_byte_offset_to_lsp_character
 
+_LOOP_TYPES = frozenset({"while_statement", "for_statement", "for_each_statement"})
+
 
 @dataclass(frozen=True)
 class _Span:
@@ -160,7 +162,7 @@ def _stmt_list_always_returns(
             if _if_always_returns(st, loops_executed_at_least_once=loops_executed_at_least_once):
                 return True
             continue
-        if t in ("while_statement", "for_statement", "for_each_statement"):
+        if t in _LOOP_TYPES:
             if t == "while_statement" and _while_literal_true(st):
                 return True
             if loops_executed_at_least_once and _loop_body_always_returns(
@@ -206,7 +208,27 @@ def _loop_body_always_returns(loop_node: Any, *, loops_executed_at_least_once: b
     )
 
 
-def _try_always_returns(try_node: Any, *, loops_executed_at_least_once: bool = True) -> bool:
+def _block_has_loop_break(stmts: list[Any]) -> bool:
+    for node in stmts:
+        node_type = getattr(node, "type", None)
+        if node_type == "break_statement":
+            return True
+        if node_type in {"return_statement", "rise_error_statement", "continue_statement"}:
+            return False
+        if node_type == "if_statement":
+            branches, _ = _collect_if_branches(node)
+        elif node_type == "preprocessor":
+            branches, _ = _collect_preprocessor_branches(node)
+        elif node_type == "try_statement":
+            branches = _collect_try_branches(node)
+        else:
+            continue
+        if any(_block_has_loop_break(branch) for branch in branches):
+            return True
+    return False
+
+
+def _collect_try_branches(try_node: Any) -> list[list[Any]]:
     parts: list[list[Any]] = [[], []]
     current_part = 0
     for ch in getattr(try_node, "children", []) or []:
@@ -219,6 +241,11 @@ def _try_always_returns(try_node: Any, *, loops_executed_at_least_once: bool = T
         if t in ("ENDTRY_KEYWORD", ";"):
             continue
         parts[current_part].append(ch)
+    return parts
+
+
+def _try_always_returns(try_node: Any, *, loops_executed_at_least_once: bool = True) -> bool:
+    parts = _collect_try_branches(try_node)
     if not parts[0] or not parts[1]:
         return False
     return all(
@@ -292,6 +319,7 @@ def implicit_exit_reachable(
     loops_executed_at_least_once: bool,
     at_top_level: bool,
 ) -> bool:
+    last_stmt = next((stmt for stmt in reversed(stmts) if _is_meaningful_stmt(stmt)), None)
     i = 0
     while i < len(stmts):
         s = stmts[i]
@@ -324,21 +352,16 @@ def implicit_exit_reachable(
                 i += 1
                 continue
             return False
-        if t in ("while_statement", "for_statement", "for_each_statement"):
-            if t == "while_statement" and _while_literal_true(s):
+        if t in _LOOP_TYPES:
+            endless = t == "while_statement" and _while_literal_true(s)
+            terminal = at_top_level and s is last_stmt
+            # The loop condition can be ignored for a terminal loop under
+            # the compatibility option. A break can still exit the loop.
+            if (
+                endless
+                or (loops_executed_at_least_once and (terminal or _loop_body_always_returns(s)))
+            ) and not _block_has_loop_break(_loop_body_stmts(s)):
                 return False
-            body_always_returns = _loop_body_always_returns(
-                s,
-                loops_executed_at_least_once=loops_executed_at_least_once,
-            )
-            if loops_executed_at_least_once and body_always_returns:
-                return False
-            if loops_executed_at_least_once and at_top_level:
-                i += 1
-                continue
-            if not body_always_returns:
-                i += 1
-                continue
             i += 1
             continue
         if t == "try_statement":

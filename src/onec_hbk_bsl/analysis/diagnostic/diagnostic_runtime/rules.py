@@ -5085,7 +5085,15 @@ class UsageWriteLogEventRule(DiagnosticRuntimeRule):
                 assignment_expr = cls._first_assignment_expr(block_roots, identifier)
                 if assignment_expr is None:
                     return True
-                if not cls._expression_is_const(assignment_expr):
+                first_statement = next(
+                    (root for root in block_roots if root.type not in {"line_comment", "comment"}),
+                    None,
+                )
+                # The initial assignment in the handler is checked without following aliases.
+                # For later assignments, keep the existing check for literal comments.
+                if assignment_expr.parent != first_statement and not cls._expression_is_const(
+                    assignment_expr
+                ):
                     return True
                 return cls._is_valid_comment_expression(
                     block_roots,
@@ -5356,15 +5364,16 @@ class TryNumberRule(DiagnosticRuntimeRule):
             return self._regex_fallback(context)
         try_nodes = self._try_nodes(context)
         storage = DiagnosticStorage(context.path)
-        seen: set[int] = set()
+        seen: set[tuple[int, int]] = set()
 
         for try_node in try_nodes:
             for call_node in self._try_code_block_method_calls(try_node):
-                if id(call_node) in seen:
+                span = (call_node.start_byte, call_node.end_byte)
+                if span in seen:
                     continue
                 if self._method_name(call_node).casefold() not in _BSL255_NUMBER_NAMES:
                     continue
-                seen.add(id(call_node))
+                seen.add(span)
                 _add_node_range(
                     storage,
                     code=self.code,

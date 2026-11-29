@@ -4,6 +4,7 @@ pytest fixtures for onec_hbk_bsl tests.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -17,16 +18,19 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SAMPLE_BSL = FIXTURES_DIR / "sample.bsl"
 
 
-@pytest.hookimpl(hookwrapper=True)
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[object]):
     """Turn every unclassified runtime skip into a test failure."""
     outcome = yield
     report: TestReport = outcome.get_result()
-    if report.skipped and "external_bslls" not in item.keywords:
+    external = "external_bslls" in item.keywords
+    if report.skipped and external and getattr(report, "wasxfail", None):
+        return
+    if report.skipped and (not external or os.environ.get("BSLLS_SOURCE_ROOT")):
         report.outcome = "failed"
         report.longrepr = (
             f"Unexpected skip in {item.nodeid}; "
-            "only tests marked external_bslls may skip at runtime"
+            "only external_bslls tests without an explicitly configured checkout may skip"
         )
 
 

@@ -121,8 +121,12 @@ CLI как `onec-hbk-bsl check --no-config --format json --select ...`,
 Тесты диагностик и форматирования читают фикстуры из одной копии исходников
 BSLLS. Задайте путь к корню репозитория через `BSLLS_SOURCE_ROOT`. По умолчанию
 используется `.tmp/external-fixtures/bsl-language-server`.
+Релизный CI использует исходники из коммита `b14ef86843e8af6e2607c34941be827e0ce9ff19`
+(`v1.1.0-rc.10`). Известные расхождения показаны как `XFAIL` только при
+совпадении с результатом, зафиксированным в тесте. Если явно заданный checkout
+не содержит нужной фикстуры, тест завершается ошибкой.
 
 ```bash
 BSLLS_SOURCE_ROOT=/path/to/bsl-language-server \
-  ./.venv/bin/python -m pytest -q -o addopts='' -m external_bslls
+  ./.venv/bin/python -m pytest -q -rx --no-cov -m external_bslls
 ```
