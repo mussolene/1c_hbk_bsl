@@ -200,6 +200,96 @@ class TestBslListRulesTool:
 
 
 class TestBslCheckFileTool:
+    def test_compact_pages_reconstruct_full_diagnostics_and_filter_before_paging(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from onec_hbk_bsl.analysis.diagnostic.i18n import get_rule
+        from onec_hbk_bsl.analysis.diagnostic.models import Diagnostic, Severity
+        from onec_hbk_bsl.mcp_bridge import server as mcp_module
+
+        path = _make_bsl(tmp_path, "example.bsl", "")
+        issues = [
+            Diagnostic(path, 1, 2, 3, 5, Severity.ERROR, "BSL001"),
+            Diagnostic(path, 3, 0, 3, 2, Severity.WARNING, "BSL052"),
+            Diagnostic(path, 4, 0, 4, 2, Severity.WARNING, "BSL052"),
+        ]
+        unused = {
+            "file": path,
+            "line": 5,
+            "character": 0,
+            "end_line": 5,
+            "end_character": 3,
+            "severity": "INFORMATION",
+            "code": "BSL-DEAD",
+            "message": "Не используется",
+            "rule_name": get_rule("BSL-DEAD").name,
+            "source": "onec-hbk-bsl · BSL-DEAD",
+        }
+        monkeypatch.setattr(mcp_module.DiagnosticEngine, "check_file", lambda *_: issues)
+        monkeypatch.setattr(mcp_module, "_mcp_unused_diagnostics", lambda *_: [unused])
+        app = _make_app(tmp_path)
+        args = {"file_path": path, "include_unused": True}
+        full = _call_tool(app, "bsl_diagnostics", **args)
+        assert set(full) == {"file_path", "count", "has_errors", "diagnostics"}
+
+        page = _call_tool(app, "bsl_check_file", **args, compact={"page_size": 2})
+        assert page["count"] == 2 and page["total"] == 4 and page["has_more"]
+        assert set(page["rules"]) == {"BSL001", "BSL052"}
+        tail = _call_tool(
+            app, "bsl_check_file", **args, compact={"page_size": 2, "cursor": page["next_cursor"]}
+        )
+        assert tail["count"] == 2 and tail["total"] == 4 and not tail["has_more"]
+        assert tail["next_cursor"] is None and tail["has_errors"]
+        restored = [
+            {"file": part["file_path"], **row, **part["rules"][row["code"]]}
+            for part in (page, tail)
+            for row in part["diagnostics"]
+        ]
+        assert restored == full["diagnostics"]
+
+        restricted = _call_tool(
+            app,
+            "bsl_diagnostics",
+            **args,
+            compact={
+                "start_line": 2,
+                "end_line": 3,
+                "severities": ["WARNING"],
+                "codes": ["IdenticalExpressions", "BSL-DEAD"],
+            },
+        )
+        assert [row["line"] for row in restricted["diagnostics"]] == [3]
+        assert not restricted["has_errors"]
+        overlap = _call_tool(
+            app, "bsl_check_file", **args, compact={"start_line": 2, "end_line": 2}
+        )
+        assert [row["code"] for row in overlap["diagnostics"]] == ["BSL001"]
+
+    def test_compact_cursor_requires_the_same_options_and_result(self, tmp_path: Path, monkeypatch):
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        from onec_hbk_bsl.analysis.diagnostic.models import Diagnostic, Severity
+        from onec_hbk_bsl.mcp_bridge import server as mcp_module
+
+        path = _make_bsl(tmp_path, "example.bsl", "")
+        issues = [
+            Diagnostic(path, line, 0, line, 1, Severity.ERROR, "BSL001") for line in range(1, 4)
+        ]
+        monkeypatch.setattr(mcp_module.DiagnosticEngine, "check_file", lambda *_: issues)
+        app = _make_app(tmp_path)
+        args = {"file_path": path}
+        page = _call_tool(app, "bsl_check_file", **args, compact={"page_size": 1})
+        cursor = page["next_cursor"]
+        with pytest.raises(ToolError, match="Restart without a cursor"):
+            _call_tool(app, "bsl_check_file", **args, compact={"page_size": 2, "cursor": cursor})
+        issues[1].message = "Изменённое сообщение"
+        with pytest.raises(ToolError, match="Restart without a cursor"):
+            _call_tool(app, "bsl_check_file", **args, compact={"page_size": 1, "cursor": cursor})
+        with pytest.raises(ToolError, match="start_line must be less than or equal"):
+            _call_tool(app, "bsl_check_file", **args, compact={"start_line": 3, "end_line": 1})
+        with pytest.raises(ToolError, match="Unknown diagnostic code or rule name"):
+            _call_tool(app, "bsl_check_file", **args, compact={"codes": ["BSL999"]})
+
     def test_check_file_returns_diagnostics(self, tmp_path: Path) -> None:
         from onec_hbk_bsl.mcp_bridge import server as mcp_module
 

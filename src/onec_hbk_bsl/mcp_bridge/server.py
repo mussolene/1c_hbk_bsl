@@ -65,6 +65,10 @@ from onec_hbk_bsl.cli.config import ResolvedConfig, load_config, resolve_config
 from onec_hbk_bsl.indexer.db_path import resolve_index_db_path
 from onec_hbk_bsl.indexer.metadata_registry import defs_snapshot
 from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
+from onec_hbk_bsl.mcp_bridge.diagnostic_output import (
+    CompactDiagnostics,
+    compact_diagnostic_page,
+)
 from onec_hbk_bsl.mcp_bridge.runtime import McpRuntime
 from onec_hbk_bsl.parser.bsl_parser import BslParser
 
@@ -249,6 +253,39 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             _workspace_db_path(workspace_root),
             lambda: _resolve_mcp_config(workspace_root).index_max_bytes,
         )
+
+    def check_diagnostics(
+        file_path: str,
+        workspace_root: str | None,
+        include_unused: bool,
+        compact: CompactDiagnostics | None,
+        *,
+        select: str | None = None,
+        ignore: str | None = None,
+    ) -> dict:
+        path = _resolve_path(file_path, workspace_root=workspace_root)
+        config = _resolve_mcp_config(workspace_root, select=select, ignore=ignore)
+        index = get_workspace(workspace_root).index
+        engine = DiagnosticEngine(
+            parser=_get_parser(),
+            symbol_index=index,
+            select=set(config.select) if config.select is not None else None,
+            ignore=set(config.ignore) if config.ignore is not None else None,
+            **config.engine_kwargs(),
+        )
+        issues = engine.check_file(path)
+        unused = _mcp_unused_diagnostics(path, index) if include_unused else []
+        if compact is not None:
+            return compact_diagnostic_page(path, issues, unused, compact)
+
+        diags = _mcp_diagnostic_list(issues)
+        diags.extend(unused)
+        return {
+            "file_path": path,
+            "count": len(diags),
+            "has_errors": any(d.severity.name == "ERROR" for d in issues),
+            "diagnostics": diags,
+        }
 
     def workspace_tool(*, heavy: bool = False, writes_index: bool = False):
         def decorate(fn):
@@ -587,6 +624,10 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             bool,
             "If true, append BSL-DEAD diagnostics for unused private symbols (requires index).",
         ] = False,
+        compact: Annotated[
+            CompactDiagnostics | None,
+            "Pass {} for compact pages or pass page filters and next_cursor as cursor.",
+        ] = None,
     ) -> dict:
         """
         Run the DiagnosticEngine on *file_path* and return all issues.
@@ -600,27 +641,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             Each diagnostic has: file, line, character, severity, code, rule_name, message.
             Optional BSL-DEAD entries include ``source``: ``onec-hbk-bsl · BSL-DEAD``.
         """
-        path = _resolve_path(file_path, workspace_root=workspace_root)
-        config = _resolve_mcp_config(workspace_root)
-        idx = get_workspace(workspace_root).index
-        engine = DiagnosticEngine(
-            parser=_get_parser(),
-            symbol_index=idx,
-            select=set(config.select) if config.select is not None else None,
-            ignore=set(config.ignore) if config.ignore is not None else None,
-            **config.engine_kwargs(),
-        )
-        issues = engine.check_file(path)
-        diags = _mcp_diagnostic_list(issues)
-        if include_unused:
-            diags.extend(_mcp_unused_diagnostics(path, idx))
-        err = any(d.severity.name == "ERROR" for d in issues)
-        return {
-            "file_path": path,
-            "count": len(diags),
-            "has_errors": err,
-            "diagnostics": diags,
-        }
+        return check_diagnostics(file_path, workspace_root, include_unused, compact)
 
     # ------------------------------------------------------------------
     # bsl_definition
@@ -694,6 +715,10 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             bool,
             "If true, append BSL-DEAD diagnostics for unused private symbols (requires index).",
         ] = False,
+        compact: Annotated[
+            CompactDiagnostics | None,
+            "Pass {} for compact pages or pass page filters and next_cursor as cursor.",
+        ] = None,
     ) -> dict:
         """
         Lint *file_path* using the BSL DiagnosticEngine.
@@ -711,31 +736,9 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Returns:
             Dict with ``count``, ``has_errors``, and ``diagnostics`` list.
         """
-        path = _resolve_path(file_path, workspace_root=workspace_root)
-        config = _resolve_mcp_config(
-            workspace_root,
-            select=select,
-            ignore=ignore,
+        return check_diagnostics(
+            file_path, workspace_root, include_unused, compact, select=select, ignore=ignore
         )
-        idx = get_workspace(workspace_root).index
-        engine = DiagnosticEngine(
-            parser=_get_parser(),
-            symbol_index=idx,
-            select=set(config.select) if config.select is not None else None,
-            ignore=set(config.ignore) if config.ignore is not None else None,
-            **config.engine_kwargs(),
-        )
-        issues = engine.check_file(path)
-        diags = _mcp_diagnostic_list(issues)
-        if include_unused:
-            diags.extend(_mcp_unused_diagnostics(path, idx))
-        err = any(d.severity.name == "ERROR" for d in issues)
-        return {
-            "file_path": path,
-            "count": len(diags),
-            "has_errors": err,
-            "diagnostics": diags,
-        }
 
     # ------------------------------------------------------------------
     # bsl_list_rules

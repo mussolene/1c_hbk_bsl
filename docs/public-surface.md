@@ -132,6 +132,20 @@ MCP-сервера. Тяжёлые операции выполняются по 
 быстрых запросов. `MCP_INDEX_CACHE_LIMIT` задаёт число индексов, которые сервер
 держит в кэше между запросами (по умолчанию 4).
 
+Для компактной диагностики передайте `compact: {}` в `bsl_check_file` или
+`bsl_diagnostics`. Поля `start_line` и `end_line` ограничивают диапазон
+включительно (нумерация с 1). В результат попадают диагностики, пересекающие
+этот диапазон. `severities` принимает массив уровней, например
+`["ERROR", "WARNING"]`, а `codes` принимает коды BSL или имена BSLLS.
+
+`page_size` задаёт от 1 до 500 записей (по умолчанию 100). `count` относится
+к странице, а `total` и `has_errors` ко всем результатам после фильтрации.
+Путь указан один раз в `file_path`, сведения о правилах находятся в `rules`
+по коду. При `has_more: true` повторите запрос с теми же параметрами и
+передайте `next_cursor` как `compact.cursor`. Каждая страница заново запускает
+анализ. Если результат изменился, начните с запроса без курсора. Для полной
+выгрузки используйте вызов без параметра `compact`.
+
 ## Поддерживаемые входы
 
 - исходные файлы `.bsl` и `.os`;
@@ -222,6 +236,18 @@ agents within the configured workspace. Use it only with trusted local clients.
 Expensive operations run one at a time, with a separate queue for short requests.
 `MCP_INDEX_CACHE_LIMIT` sets how many indexes the server keeps cached between
 requests (default 4).
+
+Pass `compact: {}` to `bsl_check_file` or `bsl_diagnostics` for compact pages.
+`start_line` and `end_line` select diagnostics that overlap the inclusive,
+one-based line interval. `severities` takes an array such as
+`["ERROR", "WARNING"]`, and `codes` takes BSL codes or BSLLS rule names.
+
+`page_size` accepts 1 to 500 rows (default 100). `count` covers the page, and
+`total` and `has_errors` cover all filtered results. The path is given once
+as `file_path`, and `rules` contains rule metadata keyed by code. When
+`has_more` is true, repeat the same request with `next_cursor` as
+`compact.cursor`. Every page reruns analysis. If results change, restart
+without a cursor. Omit `compact` to request the full response.
 
 ## Supported inputs
 
