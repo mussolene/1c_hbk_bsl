@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.64] - 2026-11-30
+
+### Changed
+
+- LSP запускает проверку после правки, отменяет устаревшие проверки между
+  задачами правил и переиспользует снимок во время параллельных запросов.
+- BSL007 использует факты неизменённых процедур между версиями. Объявления
+  модуля, директивы и координаты диагностик учитываются для каждой версии.
+- Диагностики переиспользуют разбор запросов SDBL из снимка документа.
+  LSP использует общую конфигурацию для форматирования.
+- Статус индекса согласован между CLI, MCP и VS Code. Чтение статуса не
+  создаёт SQLite, а явно заданный корень MCP имеет приоритет.
+
+### Fixed
+
+- Повторная запись тех же символов и вызовов в SQLite не сбрасывает
+  диагностики LSP.
+- Обзор рабочей области MCP учитывает лимит при обходе файлов и показывает,
+  к какой выборке относятся метрики.
+
 ## [0.8.63] - 2026-11-29
 
 ### Changed
@@ -852,7 +872,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.63...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.64...HEAD
+[0.8.64]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.63...v0.8.64
 [0.8.63]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.62...v0.8.63
 [0.8.62]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.61...v0.8.62
 [0.8.61]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.60...v0.8.61
