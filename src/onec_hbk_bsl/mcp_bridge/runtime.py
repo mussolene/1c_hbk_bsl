@@ -14,6 +14,7 @@ from typing import Any
 
 from onec_hbk_bsl.indexer.incremental import IncrementalIndexer
 from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
+from onec_hbk_bsl.mcp_bridge.diagnostic_output import DiagnosticPageCache
 
 
 @dataclass
@@ -31,6 +32,7 @@ class WorkspaceIndex:
 
 class McpRuntime:
     def __init__(self, cache_limit: int) -> None:
+        self.diagnostic_pages = DiagnosticPageCache()
         self._limit = max(0, cache_limit)
         self._workspaces: OrderedDict[str, WorkspaceIndex] = OrderedDict()
         self._lock = threading.RLock()
@@ -134,5 +136,6 @@ class McpRuntime:
     def close(self) -> None:
         self._heavy.shutdown(wait=True)
         self._fast.shutdown(wait=True)
+        self.diagnostic_pages.clear()
         with self._lock:
             self._trim_cache(0)

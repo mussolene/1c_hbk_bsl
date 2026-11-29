@@ -142,9 +142,12 @@ MCP-сервера. Тяжёлые операции выполняются по 
 к странице, а `total` и `has_errors` ко всем результатам после фильтрации.
 Путь указан один раз в `file_path`, сведения о правилах находятся в `rules`
 по коду. При `has_more: true` повторите запрос с теми же параметрами и
-передайте `next_cursor` как `compact.cursor`. Каждая страница заново запускает
-анализ. Если результат изменился, начните с запроса без курсора. Для полной
-выгрузки используйте вызов без параметра `compact`.
+передайте `next_cursor` как `compact.cursor`. Следующие страницы берутся из
+кэша MCP (до 16 результатов и суммарно до 8 МиБ сериализованных страниц).
+Если изменились файл, эффективные настройки диагностики или состояние
+индекса SQLite, начните с запроса без курсора. Тот же шаг нужен после вытеснения
+записи из кэша или перезапуска MCP. Если результат не помещается в кэш,
+сузьте фильтры. Для полной выгрузки используйте вызов без параметра `compact`.
 
 ## Поддерживаемые входы
 
@@ -246,8 +249,11 @@ one-based line interval. `severities` takes an array such as
 `total` and `has_errors` cover all filtered results. The path is given once
 as `file_path`, and `rules` contains rule metadata keyed by code. When
 `has_more` is true, repeat the same request with `next_cursor` as
-`compact.cursor`. Every page reruns analysis. If results change, restart
-without a cursor. Omit `compact` to request the full response.
+`compact.cursor`. The MCP cache retains up to 16 results and 8 MiB of
+serialized continuation pages. Restart without a cursor after a source file,
+effective diagnostic settings or the SQLite index changes, or after cache
+eviction or server restart. Narrow the filters if a result does not fit in
+the cache. Omit `compact` to request the full response.
 
 ## Supported inputs
 

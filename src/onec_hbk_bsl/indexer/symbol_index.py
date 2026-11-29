@@ -519,15 +519,36 @@ class SymbolIndex:
             # Each SymbolIndex instance gets its own in-memory DB.
             if self._mem_conn is None or self._is_closed(self._mem_conn):
                 self._mem_conn = self._make_conn()
+                self._mem_revision_token = object()
             return self._mem_conn
 
         existing: sqlite3.Connection | None = getattr(self._conn_tls, "conn", None)
         if existing is None or self._is_closed(existing):
             existing = self._make_conn()
             self._conn_tls.conn = existing
+            self._conn_tls.revision_token = object()
             with self._connections_lock:
                 self._connections.add(existing)
         return existing
+
+    def cache_revision(self) -> tuple:
+        """Identify the view of the index on the calling thread's connection."""
+        connection = self._conn()
+        if self.db_path == ":memory:":
+            return (self._mem_revision_token, connection.total_changes)
+        try:
+            stat = os.stat(self.db_path)
+            identity = (stat.st_dev, stat.st_ino)
+        except FileNotFoundError:
+            identity = None
+        # data_version sees other connections' commits. total_changes covers
+        # mutations through this connection, including MCP's own indexing calls.
+        return (
+            self._conn_tls.revision_token,
+            identity,
+            connection.execute("PRAGMA data_version").fetchone()[0],
+            connection.total_changes,
+        )
 
     @staticmethod
     def _is_closed(conn: sqlite3.Connection) -> bool:

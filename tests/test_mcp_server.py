@@ -282,13 +282,84 @@ class TestBslCheckFileTool:
         cursor = page["next_cursor"]
         with pytest.raises(ToolError, match="Restart without a cursor"):
             _call_tool(app, "bsl_check_file", **args, compact={"page_size": 2, "cursor": cursor})
-        issues[1].message = "Изменённое сообщение"
+        Path(path).write_text("Изменённый файл\n", encoding="utf-8")
         with pytest.raises(ToolError, match="Restart without a cursor"):
             _call_tool(app, "bsl_check_file", **args, compact={"page_size": 1, "cursor": cursor})
         with pytest.raises(ToolError, match="start_line must be less than or equal"):
             _call_tool(app, "bsl_check_file", **args, compact={"start_line": 3, "end_line": 1})
         with pytest.raises(ToolError, match="Unknown diagnostic code or rule name"):
             _call_tool(app, "bsl_check_file", **args, compact={"codes": ["BSL999"]})
+
+    @pytest.mark.parametrize("change", ["file", "settings", "index_local", "index_external"])
+    def test_compact_continuations_reuse_analysis_and_expire_on_input_change(
+        self, tmp_path: Path, monkeypatch, seed_index, change: str
+    ) -> None:
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        from onec_hbk_bsl.analysis.diagnostic.models import Diagnostic, Severity
+        from onec_hbk_bsl.mcp_bridge import server as mcp_module
+
+        source = Path(_make_bsl(tmp_path, "example.bsl", "// first\n"))
+        analyzed = 0
+
+        def analyze(_engine, path):
+            nonlocal analyzed
+            analyzed += 1
+            return [
+                Diagnostic(path, line, 0, line, 1, Severity.ERROR, "BSL001") for line in range(1, 4)
+            ]
+
+        monkeypatch.setattr(mcp_module.DiagnosticEngine, "check_file", analyze)
+        app = _make_app(tmp_path)
+        args = {"file_path": str(source)}
+        first = _call_tool(app, "bsl_check_file", **args, compact={"page_size": 1})
+        options = {"page_size": 1, "cursor": first["next_cursor"]}
+        assert (
+            _call_tool(app, "bsl_diagnostics", **args, compact=options)["diagnostics"][0]["line"]
+            == 2
+        )
+        assert analyzed == 1
+
+        if change == "file":
+            before = source.stat()
+            source.write_text("// other\n", encoding="utf-8")
+            os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+        elif change == "settings":
+            (tmp_path / "onec-hbk-bsl.toml").write_text("max-line-length = 140\n", encoding="utf-8")
+        elif change == "index_local":
+            module = _make_bsl(tmp_path, "new.bsl", "Процедура Новая()\nКонецПроцедуры\n")
+            _call_tool(app, "bsl_index_file", file_path=module)
+        else:
+            seed_index.upsert_file("other.bsl", [{"name": "NewSymbol"}], [])
+
+        with pytest.raises(ToolError, match="Diagnostic inputs changed"):
+            _call_tool(app, "bsl_check_file", **args, compact=options)
+        with pytest.raises(ToolError, match="cursor expired"):
+            _call_tool(app, "bsl_check_file", **args, compact=options)
+        assert analyzed == 1
+        fresh = _call_tool(app, "bsl_check_file", **args, compact={"page_size": 1})
+        assert fresh["next_cursor"] != first["next_cursor"]
+        assert analyzed == 2
+
+    @pytest.mark.parametrize(("bytes_limit", "entries_limit"), [(120, 10), (4096, 1)])
+    def test_compact_cache_evicts_by_byte_and_entry_limits(self, bytes_limit, entries_limit):
+        from onec_hbk_bsl.mcp_bridge.diagnostic_output import DiagnosticPageCache
+
+        cache = DiagnosticPageCache(max_bytes=bytes_limit, max_entries=entries_limit)
+        rows = [{"code": "BSL001", "severity": "ERROR", "message": "x" * 35}] * 2
+        old = cache.first_page("a.bsl", rows, 1, ("a",), (1,))
+        new = cache.first_page("b.bsl", rows, 1, ("b",), (1,))
+        with pytest.raises(ValueError, match="cursor expired"):
+            cache.next_page("a.bsl", old["next_cursor"], ("a",), (1,))
+        assert cache.next_page("b.bsl", new["next_cursor"], ("b",), (1,))["diagnostics"] == rows[:1]
+
+        oversized = [{"code": "BSL001", "severity": "ERROR", "message": "x" * bytes_limit}] * 2
+        with pytest.raises(ValueError, match="exceeds the page cache limit"):
+            cache.first_page("c.bsl", oversized, 1, ("c",), (1,))
+        assert cache.next_page("b.bsl", new["next_cursor"], ("b",), (1,))["total"] == 2
+        cache.clear()
+        with pytest.raises(ValueError, match="cursor expired"):
+            cache.next_page("b.bsl", new["next_cursor"], ("b",), (1,))
 
     def test_check_file_returns_diagnostics(self, tmp_path: Path) -> None:
         from onec_hbk_bsl.mcp_bridge import server as mcp_module

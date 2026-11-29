@@ -67,7 +67,8 @@ from onec_hbk_bsl.indexer.metadata_registry import defs_snapshot
 from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
 from onec_hbk_bsl.mcp_bridge.diagnostic_output import (
     CompactDiagnostics,
-    compact_diagnostic_page,
+    diagnostic_file_revision,
+    filter_diagnostic_rows,
 )
 from onec_hbk_bsl.mcp_bridge.runtime import McpRuntime
 from onec_hbk_bsl.parser.bsl_parser import BslParser
@@ -247,6 +248,7 @@ class _McpApp(FastMCP):
 def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
     """Create and return the FastMCP application with all BSL tools registered."""
     runtime = McpRuntime(int(os.environ.get("MCP_INDEX_CACHE_LIMIT", "4")))
+    diagnostic_pages = runtime.diagnostic_pages
 
     def get_workspace(workspace_root: str | None):
         return runtime.workspace(
@@ -266,6 +268,28 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         path = _resolve_path(file_path, workspace_root=workspace_root)
         config = _resolve_mcp_config(workspace_root, select=select, ignore=ignore)
         index = get_workspace(workspace_root).index
+
+        def revision(settings: ResolvedConfig) -> tuple:
+            return (
+                diagnostic_file_revision(path),
+                settings.select,
+                settings.ignore,
+                tuple(sorted(settings.engine_kwargs().items())),
+                index.cache_revision(),
+            )
+
+        if compact is not None:
+            index.wait_for_background_migration()
+            request = (
+                _resolve_workspace_root(workspace_root),
+                path,
+                include_unused,
+                compact.model_dump_json(exclude={"cursor"}),
+            )
+            before = revision(config)
+            if compact.cursor is not None:
+                return diagnostic_pages.next_page(path, compact.cursor, request, before)
+
         engine = DiagnosticEngine(
             parser=_get_parser(),
             symbol_index=index,
@@ -276,7 +300,14 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         issues = engine.check_file(path)
         unused = _mcp_unused_diagnostics(path, index) if include_unused else []
         if compact is not None:
-            return compact_diagnostic_page(path, issues, unused, compact)
+            rows = filter_diagnostic_rows(issues, unused, compact)
+            if len(rows) > compact.page_size and before != revision(
+                _resolve_mcp_config(workspace_root, select=select, ignore=ignore)
+            ):
+                raise ValueError(
+                    "Diagnostic inputs changed during analysis. Restart without a cursor."
+                )
+            return diagnostic_pages.first_page(path, rows, compact.page_size, request, before)
 
         diags = _mcp_diagnostic_list(issues)
         diags.extend(unused)
