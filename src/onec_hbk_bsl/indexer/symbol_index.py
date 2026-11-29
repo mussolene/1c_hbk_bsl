@@ -17,15 +17,19 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from itertools import zip_longest
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from onec_hbk_bsl.indexer.db_path import (
     cleanup_index_storage,
     index_storage_lock,
     resolve_index_db_path,
 )
+
+if TYPE_CHECKING:
+    from onec_hbk_bsl.cli.config import ResolvedConfig
 
 # Increment when workspace discovery semantics change. Existing databases keep
 # their previous value so the next run performs one full scope reconciliation.
@@ -597,9 +601,10 @@ class SymbolIndex:
         except OSError:
             return 0
 
-    def _index_size_stats(self) -> dict[str, int]:
+    @staticmethod
+    def _index_size_stats(db_path: str) -> dict[str, int]:
         """Return file sizes for the main DB and sidecar WAL/SHM files."""
-        if self.db_path == ":memory:":
+        if db_path == ":memory:":
             return {
                 "db_size_bytes": 0,
                 "wal_size_bytes": 0,
@@ -607,10 +612,9 @@ class SymbolIndex:
                 "index_size_bytes": 0,
             }
 
-        db_path = Path(self.db_path)
-        db_size = self._path_size_bytes(db_path)
-        wal_size = self._path_size_bytes(Path(f"{self.db_path}-wal"))
-        shm_size = self._path_size_bytes(Path(f"{self.db_path}-shm"))
+        db_size = SymbolIndex._path_size_bytes(Path(db_path))
+        wal_size = SymbolIndex._path_size_bytes(Path(f"{db_path}-wal"))
+        shm_size = SymbolIndex._path_size_bytes(Path(f"{db_path}-shm"))
         return {
             "db_size_bytes": db_size,
             "wal_size_bytes": wal_size,
@@ -659,11 +663,11 @@ class SymbolIndex:
 
     def compact(self) -> dict[str, int]:
         """Rebuild the disposable DB to reclaim free pages, then truncate its WAL."""
-        before = self._index_size_stats()["index_size_bytes"]
+        before = self._index_size_stats(self.db_path)["index_size_bytes"]
         self.checkpoint(truncate=True)
         self._conn().execute("VACUUM")
         self.checkpoint(truncate=True)
-        after = self._index_size_stats()["index_size_bytes"]
+        after = self._index_size_stats(self.db_path)["index_size_bytes"]
         return {"before_bytes": before, "after_bytes": after, "reclaimed_bytes": before - after}
 
     # ------------------------------------------------------------------
@@ -720,6 +724,17 @@ class SymbolIndex:
                 pass
             self._bulk_write_tls.active = False
 
+    @staticmethod
+    def _file_rows_match(
+        conn: sqlite3.Connection, query: str, file_id: int, rows: list[tuple]
+    ) -> bool:
+        """Compare the stored payload in insert order without retaining a second copy."""
+        with closing(conn.execute(query, (file_id,))) as stored:
+            return all(
+                tuple(actual) == expected
+                for actual, expected in zip_longest(stored, rows, fillvalue=())
+            )
+
     def _upsert_file_impl(
         self,
         conn: sqlite3.Connection,
@@ -727,97 +742,120 @@ class SymbolIndex:
         symbols: list[dict],
         calls: list[dict],
         now: float,
-    ) -> None:
+        *,
+        skip_unchanged: bool,
+    ) -> bool:
         if not symbols and not calls:
-            conn.execute("DELETE FROM files WHERE path = ?", (file_path,))
-            return
+            return conn.execute("DELETE FROM files WHERE path = ?", (file_path,)).rowcount > 0
 
-        conn.execute(
-            "INSERT INTO files(path) VALUES (?) ON CONFLICT(path) DO NOTHING", (file_path,)
+        symbol_columns = (
+            "name, name_lower, line, character, end_line, end_character, "
+            "kind, is_export, container, signature, doc_comment"
         )
-        file_id = conn.execute("SELECT id FROM files WHERE path = ?", (file_path,)).fetchone()[0]
+        call_columns = (
+            "caller_line, caller_character, caller_name, callee_name, callee_name_lower, "
+            "callee_args_count, receiver_expression"
+        )
+        symbol_rows = []
+        for s in symbols:
+            name = s.get("name", "")
+            symbol_rows.append(
+                (
+                    name,
+                    name.casefold(),
+                    s.get("line", 0),
+                    s.get("character", 0),
+                    s.get("end_line", 0),
+                    s.get("end_character", 0),
+                    s.get("kind", "unknown"),
+                    int(bool(s.get("is_export", False))),
+                    s.get("container"),
+                    s.get("signature"),
+                    s.get("doc_comment"),
+                )
+            )
+        call_rows = []
+        for c in calls:
+            name = c.get("callee_name", "")
+            call_rows.append(
+                (
+                    c.get("caller_line", 0),
+                    c.get("caller_character", 0),
+                    c.get("caller_name"),
+                    name,
+                    name.casefold(),
+                    c.get("callee_args_count", 0),
+                    c.get("receiver_expression"),
+                )
+            )
+
+        file_row = conn.execute("SELECT id FROM files WHERE path = ?", (file_path,)).fetchone()
+        if file_row is None:
+            file_id = conn.execute("INSERT INTO files(path) VALUES (?)", (file_path,)).lastrowid
+            assert file_id is not None
+        else:
+            file_id = file_row[0]
+
+        # The interpolated column lists are fixed SQL identifiers shared with INSERT.
+        if (
+            skip_unchanged
+            and file_row is not None
+            and self._file_rows_match(
+                conn,
+                f"SELECT {symbol_columns} FROM symbols WHERE file_id = ? ORDER BY id",  # noqa: S608
+                file_id,
+                symbol_rows,
+            )
+            and self._file_rows_match(
+                conn,
+                f"SELECT {call_columns} FROM calls WHERE file_id = ? ORDER BY id",  # noqa: S608
+                file_id,
+                call_rows,
+            )
+        ):
+            return False
+
         conn.execute("DELETE FROM symbols WHERE file_id = ?", (file_id,))
         conn.execute("DELETE FROM calls WHERE file_id = ?", (file_id,))
-
         conn.executemany(
-            """
-            INSERT INTO symbols
-                (name, name_lower, file_id, line, character, end_line, end_character,
-                 kind, is_export, container, signature, doc_comment, indexed_at)
-            VALUES
-                (:name, :name_lower, :file_id, :line, :character, :end_line, :end_character,
-                 :kind, :is_export, :container, :signature, :doc_comment, :indexed_at)
-            """,
-            [
-                {
-                    "name": s.get("name", ""),
-                    "name_lower": s.get("name", "").casefold(),
-                    "file_id": file_id,
-                    "line": s.get("line", 0),
-                    "character": s.get("character", 0),
-                    "end_line": s.get("end_line", 0),
-                    "end_character": s.get("end_character", 0),
-                    "kind": s.get("kind", "unknown"),
-                    "is_export": int(bool(s.get("is_export", False))),
-                    "container": s.get("container"),
-                    "signature": s.get("signature"),
-                    "doc_comment": s.get("doc_comment"),
-                    "indexed_at": now,
-                }
-                for s in symbols
-            ],
+            f"INSERT INTO symbols ({symbol_columns}, file_id, indexed_at) "  # noqa: S608
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ((*row, file_id, now) for row in symbol_rows),
         )
-
         conn.executemany(
-            """
-            INSERT INTO calls (
-                file_id, caller_line, caller_character, caller_name,
-                callee_name, callee_name_lower, callee_args_count, receiver_expression
-            )
-            VALUES (
-                :file_id, :caller_line, :caller_character, :caller_name,
-                :callee_name, :callee_name_lower, :callee_args_count, :receiver_expression
-            )
-            """,
-            [
-                {
-                    "file_id": file_id,
-                    "caller_line": c.get("caller_line", 0),
-                    "caller_character": c.get("caller_character", 0),
-                    "caller_name": c.get("caller_name"),
-                    "callee_name": c.get("callee_name", ""),
-                    "callee_name_lower": c.get("callee_name", "").casefold(),
-                    "callee_args_count": c.get("callee_args_count", 0),
-                    "receiver_expression": c.get("receiver_expression"),
-                }
-                for c in calls
-            ],
+            f"INSERT INTO calls ({call_columns}, file_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",  # noqa: S608
+            ((*row, file_id) for row in call_rows),
         )
+        return True
 
     def upsert_file(
         self,
         file_path: str,
         symbols: list[dict],
         calls: list[dict],
-    ) -> None:
-        """
-        Replace all index data for *file_path* with the provided symbols and calls.
+        *,
+        skip_unchanged: bool = False,
+    ) -> bool | None:
+        """Replace a file's symbols and calls.
 
-        Args:
-            file_path: Absolute path of the indexed file.
-            symbols: List of symbol dicts (see ``symbols`` table columns).
-            calls:   List of call dicts (see ``calls`` table columns).
+        With skip_unchanged, return whether the payload changed. Comparison and
+        replacement share the write transaction so neither can race a writer.
         """
         conn = self._conn()
         now = time.time()
         if self._bulk_write_active:
-            self._upsert_file_impl(conn, file_path, symbols, calls, now)
+            changed = self._upsert_file_impl(
+                conn, file_path, symbols, calls, now, skip_unchanged=skip_unchanged
+            )
         else:
             with conn:
                 # isolation_level=None disables implicit BEGIN, including inside
                 # with conn. Keep all rows and FTS updates in one atomic commit.
                 conn.execute("BEGIN IMMEDIATE")
-                self._upsert_file_impl(conn, file_path, symbols, calls, now)
+                changed = self._upsert_file_impl(
+                    conn, file_path, symbols, calls, now, skip_unchanged=skip_unchanged
+                )
+        return changed if skip_unchanged else None
 
     def remove_file(self, file_path: str) -> None:
         """Remove all index data for a file (called when file is deleted)."""
@@ -1438,47 +1476,110 @@ class SymbolIndex:
             > 0
         )
 
+    @staticmethod
+    def _empty_stats() -> dict[str, Any]:
+        return {
+            "symbol_count": 0,
+            "file_count": 0,
+            "call_count": 0,
+            "meta_object_count": 0,
+            "last_commit": None,
+            "indexed_at": None,
+            "workspace_root": None,
+        }
+
+    @staticmethod
+    def _read_stats(conn: sqlite3.Connection) -> dict[str, Any]:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(symbols)")}
+        file_count_sql = (
+            "SELECT COUNT(DISTINCT file_id) FROM symbols"
+            if "file_id" in columns
+            else "SELECT COUNT(DISTINCT file_path) FROM symbols"
+        )
+        row = conn.execute(
+            "SELECT commit_hash, indexed_at, workspace_root FROM git_state WHERE id = 1"
+        ).fetchone()
+        return {
+            "symbol_count": conn.execute("SELECT COUNT(*) FROM symbols").fetchone()[0],
+            "file_count": conn.execute(file_count_sql).fetchone()[0],
+            "call_count": conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0],
+            "meta_object_count": conn.execute("SELECT COUNT(*) FROM meta_objects").fetchone()[0],
+            "last_commit": row[0] if row else None,
+            "indexed_at": row[1] if row else None,
+            "workspace_root": row[2] if row else None,
+        }
+
     def get_stats(self) -> dict[str, Any]:
-        """Return index statistics."""
-
-        def _read_stats(conn: sqlite3.Connection) -> dict[str, Any]:
-            symbol_count = conn.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
-            file_count = conn.execute("SELECT COUNT(DISTINCT file_id) FROM symbols").fetchone()[0]
-            call_count = conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
-            meta_count = conn.execute("SELECT COUNT(*) FROM meta_objects").fetchone()[0]
-            last_commit_row = conn.execute(
-                "SELECT commit_hash FROM git_state WHERE id = 1"
-            ).fetchone()
-            row = conn.execute(
-                "SELECT indexed_at, workspace_root FROM git_state WHERE id = 1"
-            ).fetchone()
-            return {
-                "symbol_count": symbol_count,
-                "file_count": file_count,
-                "call_count": call_count,
-                "meta_object_count": meta_count,
-                "last_commit": last_commit_row["commit_hash"] if last_commit_row else None,
-                "indexed_at": row["indexed_at"] if row else None,
-                "workspace_root": row["workspace_root"] if row else None,
-            }
-
+        """Return index statistics using the live connection."""
         try:
-            stats = _read_stats(self._conn())
+            stats = self._read_stats(self._conn())
         except sqlite3.DatabaseError as exc:
             if not self._handle_read_database_error(exc):
                 raise
-            stats = {
-                "symbol_count": 0,
-                "file_count": 0,
-                "call_count": 0,
-                "meta_object_count": 0,
-                "last_commit": None,
-                "indexed_at": None,
-                "workspace_root": None,
-            }
-        stats.update(self._index_size_stats())
+            stats = self._empty_stats()
+        stats.update(self._index_size_stats(self.db_path))
         stats["max_size_bytes"] = self.max_size_bytes
         stats["over_size_limit"] = bool(
             self.max_size_bytes and stats["index_size_bytes"] > self.max_size_bytes
         )
         return stats
+
+    @classmethod
+    def read_status(
+        cls,
+        workspace: str,
+        config: ResolvedConfig,
+        db_path: str,
+        *,
+        running: bool = False,
+        pending: bool = False,
+    ) -> dict[str, Any]:
+        """Inspect persisted state without opening a writer or initializing a database."""
+        if config.index_mode == "off":
+            db_path = ":memory:"
+        sizes = cls._index_size_stats(db_path)
+        stats = cls._empty_stats()
+        available = True
+        if db_path != ":memory:" and Path(db_path).is_file():
+            uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+            # A checkpointed DB can be inspected without creating WAL/SHM sidecars.
+            if not sizes["wal_size_bytes"]:
+                uri += "&immutable=1"
+            try:
+                if sizes["wal_size_bytes"] and not sizes["shm_size_bytes"]:
+                    available = False
+                else:
+                    with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as conn:
+                        conn.execute("BEGIN")
+                        stats = cls._read_stats(conn)
+            except sqlite3.DatabaseError:
+                available = False
+        ready = bool(stats["symbol_count"] or stats["indexed_at"])
+        if config.index_mode == "off":
+            state = "disabled"
+        elif running or pending:
+            state = "indexing"
+        elif not available:
+            state = "unavailable"
+        else:
+            state = "ready" if ready else "not_built"
+        budget = config.index_max_bytes
+        overrides = dict(config.overrides)
+        if db_path != ":memory:" and os.environ.get("INDEX_DB_PATH"):
+            overrides["index-db-path"] = "environment"
+        return {
+            **stats,
+            **sizes,
+            "workspace_root": workspace,
+            "db_path": db_path,
+            "config_path": str(config.source_path) if config.source_path is not None else None,
+            "config_overrides": overrides,
+            "index_mode": config.index_mode,
+            "index_state": state,
+            "ready": ready,
+            "indexing": running or pending,
+            "reindex_running": running,
+            "reindex_pending": pending,
+            "max_size_bytes": budget,
+            "over_size_limit": bool(budget and sizes["index_size_bytes"] > budget),
+        }

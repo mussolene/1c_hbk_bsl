@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections import OrderedDict
+from collections.abc import Callable
 
 import onec_hbk_bsl.analysis.diagnostics as _diag
 from onec_hbk_bsl.analysis.diagnostic.diagnostic_runtime.rules import UsingServiceTagRule
@@ -250,6 +251,7 @@ class DiagnosticEngine:
         snapshot: Any,
         *,
         symbol_index: Any | None = None,
+        check_cancelled: Callable[[], None] | None = None,
     ) -> list[Diagnostic]:
         """Run diagnostics on an already parsed :class:`DocumentSnapshot`."""
         return self._run_rules(
@@ -258,6 +260,7 @@ class DiagnosticEngine:
             snapshot.tree,
             symbol_index=symbol_index,
             snapshot=snapshot,
+            check_cancelled=check_cancelled,
         )
 
     def check_file(
@@ -336,8 +339,11 @@ class DiagnosticEngine:
         *,
         symbol_index: Any | None = None,
         snapshot: Any | None = None,
+        check_cancelled: Callable[[], None] | None = None,
     ) -> list[Diagnostic]:
         """Execute all enabled rules and return filtered, sorted diagnostics."""
+        if check_cancelled is not None:
+            check_cancelled()
         if snapshot is None:
             snapshot = build_document_snapshot(
                 path,
@@ -379,7 +385,11 @@ class DiagnosticEngine:
             lines=lines,
             symbol_index=symbol_index if symbol_index is not None else self._symbol_index,
         )
-        diagnostics = PipelineExecutor().execute(self, frame)
+        if check_cancelled is not None:
+            check_cancelled()
+        diagnostics = PipelineExecutor().execute(self, frame, check_cancelled=check_cancelled)
+        if check_cancelled is not None:
+            check_cancelled()
         # Apply inline suppressions
         diagnostics = [d for d in diagnostics if not is_suppressed(d, suppressions)]
         try:

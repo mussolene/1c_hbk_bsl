@@ -479,8 +479,8 @@ class IncrementalIndexer:
             call_dicts = (
                 [_call_to_dict(c) for c in semantic.calls] if self._index_mode == "full" else []
             )
-            self.index.upsert_file(path, sym_dicts, call_dicts)
-            return {"symbols": len(sym_dicts), "calls": len(call_dicts)}
+            changed = self.index.upsert_file(path, sym_dicts, call_dicts, skip_unchanged=True)
+            return {"symbols": len(sym_dicts), "calls": len(call_dicts), "changed": changed}
         except Exception as exc:
             logger.error("Failed to index snapshot %s: %s", path, exc)
             return {"symbols": 0, "calls": 0, "error": str(exc)}
@@ -668,7 +668,7 @@ class IncrementalIndexer:
         limit = self.index.max_size_bytes
         if not limit:
             return
-        size = self.index._index_size_stats()["index_size_bytes"]
+        size = self.index._index_size_stats(self.index.db_path)["index_size_bytes"]
         if size > limit:
             raise IndexSizeLimitExceeded(
                 f"Index size {size} bytes exceeds configured limit {limit} bytes"

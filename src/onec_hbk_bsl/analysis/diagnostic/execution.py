@@ -88,9 +88,13 @@ def _normalize_task(task: RuleTask) -> DiagnosticRuleTask:
     return DiagnosticRuleTask(code=code, fn=fn)
 
 
-def _execute_sequential(tasks: list[DiagnosticRuleTask]) -> list[Any]:
+def _execute_sequential(
+    tasks: list[DiagnosticRuleTask], check_cancelled: Callable[[], None] | None = None
+) -> list[Any]:
     out: list[Any] = []
     for task in tasks:
+        if check_cancelled is not None:
+            check_cancelled()
         out.extend(task.fn())
     return out
 
@@ -137,6 +141,8 @@ def _collect_process_tasks(
 
 def execute_diagnostic_rule_tasks(
     tasks: list[RuleTask],
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> list[Any]:
     """
     Run enabled rule callables.
@@ -146,8 +152,9 @@ def execute_diagnostic_rule_tasks(
     pool. Those tasks must receive serializable facts, not tree-sitter objects.
     """
     normalized = [_normalize_task(task) for task in tasks]
-    if len(normalized) <= 1 or not _parallel_enabled():
-        return _execute_sequential(normalized)
+    # Cancellable runs stay local so process jobs cannot outlive their document.
+    if check_cancelled is not None or len(normalized) <= 1 or not _parallel_enabled():
+        return _execute_sequential(normalized, check_cancelled)
 
     process_tasks: list[tuple[int, DiagnosticRuleTask]] = []
     local_tasks: list[tuple[int, DiagnosticRuleTask]] = []

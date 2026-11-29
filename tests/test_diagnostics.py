@@ -452,10 +452,10 @@ class TestCheckFileOptimization:
         original_execute = PipelineExecutor.execute
         barrier: threading.Barrier | None = None
 
-        def synchronized_execute(self, current_engine, frame):
+        def synchronized_execute(self, current_engine, frame, **kwargs):
             assert barrier is not None
             barrier.wait(timeout=5)
-            return original_execute(self, current_engine, frame)
+            return original_execute(self, current_engine, frame, **kwargs)
 
         monkeypatch.setattr(PipelineExecutor, "execute", synchronized_execute)
 

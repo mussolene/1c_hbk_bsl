@@ -144,7 +144,7 @@
             "type": "string"
           },
           "default": [],
-          "description": "Run only the listed diagnostic rules. Accepts BSL### codes or compatible diagnostic aliases. Empty = all default-enabled rules."
+          "description": "Run only the listed diagnostic rules. Accepts BSL### codes or compatible diagnostic aliases. Leave empty to use the project configuration and inherited environment."
         },
         "onecHbkBsl.diagnostics.ignore": {
           "type": "array",
@@ -152,7 +152,7 @@
             "type": "string"
           },
           "default": [],
-          "description": "Suppress the listed diagnostic rules. Accepts BSL### codes or compatible diagnostic aliases."
+          "description": "Suppress the listed diagnostic rules. Accepts BSL### codes or compatible diagnostic aliases. Leave empty to use the project configuration and inherited environment."
         }
       }
     },

@@ -9,6 +9,8 @@ import pytest
 from onec_hbk_bsl.analysis import document_snapshot as snapshot_mod
 from onec_hbk_bsl.analysis.document_snapshot import (
     LineDiagnosticFact,
+    QueryTextBlockInfo,
+    QueryTextLineInfo,
     build_document_snapshot,
     find_procedure_names_from_tree,
     find_procedure_names_in_content,
@@ -247,6 +249,104 @@ def test_non_tree_sitter_snapshot_does_not_build_procedure_model(tmp_path: Path)
     assert snapshot.regions == []
 
 
+def test_cached_complexity_reuses_procedures_across_subsets_and_module_metrics(
+    tmp_path: Path, monkeypatch
+) -> None:
+    content = """\
+Если Истина Тогда
+    Результат = 1;
+КонецЕсли;
+Процедура Первая()
+    Если Истина Тогда
+        Результат = 2;
+    КонецЕсли;
+КонецПроцедуры
+Процедура Вторая()
+    Результат = 3;
+КонецПроцедуры
+"""
+    snapshot = build_document_snapshot(str(tmp_path / "Module.bsl"), content=content)
+    first, second = snapshot.procedures
+    calculate = snapshot_mod._calc_complexity_metrics_from_lines
+    calls: list[tuple[int, int]] = []
+
+    def counted(lines, start, end, **kwargs):
+        calls.append((start, end))
+        return calculate(lines, start, end, **kwargs)
+
+    monkeypatch.setattr(snapshot_mod, "_calc_complexity_metrics_from_lines", counted)
+    first_metrics = snapshot.complexity_metrics_for_procs([first])
+    both = snapshot.complexity_metrics_for_procs([second, first])
+    assert both[1:] == first_metrics
+    assert snapshot.complexity_metrics_for_procs([first, second]) == both[::-1]
+    assert calls == [(first.start_idx, first.end_idx), (second.start_idx, second.end_idx)]
+    assert snapshot.module_body_complexity_facts(0, metric="cognitive")
+    module_calls = calls.copy()
+    assert snapshot.module_body_complexity_facts(0, metric="mccabe")
+    assert calls == module_calls
+
+
+def test_unused_variable_facts_are_shared_within_snapshot(tmp_path: Path) -> None:
+    snapshot = build_document_snapshot(
+        str(tmp_path / "Module.bsl"),
+        content="Процедура Тест()\n    Неиспользуемая = 1;\nКонецПроцедуры\n",
+    )
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        facts = list(executor.map(lambda _: snapshot.unused_variable_facts, range(8)))
+    assert all(result is facts[0] for result in facts)
+    assert [(fact.name, fact.span.start_line) for fact in facts[0]] == [("Неиспользуемая", 1)]
+
+
+def test_unused_variable_scopes_survive_edits_and_resolve_module_again(monkeypatch) -> None:
+    from onec_hbk_bsl.analysis import semantic_facts
+
+    cache = semantic_facts.UnusedVariableScopeCache()
+    source = (
+        "Перем Общая;\n"
+        "Процедура Первая()\n"
+        "    Общая = 1;\n"
+        "    Локальная = 2;\n"
+        "КонецПроцедуры\n"
+        "Процедура Вторая()\n"
+        "    Сообщить(Общая);\n"
+        "КонецПроцедуры\n"
+    )
+    scanned = []
+    original = semantic_facts._scan_variable_scopes
+
+    def observe(root, *args, **kwargs):
+        if root.type == "procedure_definition":
+            scanned.append(root.text)
+        return original(root, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_facts, "_scan_variable_scopes", observe)
+
+    def check(text):
+        content = dict(path="Module.bsl", content=text)
+        incremental = build_document_snapshot(**content, unused_variable_scope_cache=cache)
+        full = build_document_snapshot(**content)
+        assert incremental.unused_variable_facts == full.unused_variable_facts
+        return [(fact.name, fact.span.start_line) for fact in incremental.unused_variable_facts]
+
+    assert check(source) == [("Локальная", 3)]
+    assert len(scanned) == 2
+
+    renamed = source.replace("Перем Общая;", "// Декларация модуля\nПерем Другая;")
+    assert check(renamed) == [("Другая", 1), ("Общая", 3), ("Локальная", 4)]
+    assert len(scanned) == 2
+
+    deleted = renamed.replace("Процедура Первая", "#Удаление\nПроцедура Первая")
+    deleted = deleted.replace("Процедура Вторая", "#КонецУдаления\nПроцедура Вторая")
+    assert check(deleted) == [("Другая", 1)]
+    assert check(
+        deleted.replace("#Удаление", "#Область Код").replace("#КонецУдаления", "#КонецОбласти")
+    ) == [("Другая", 1), ("Общая", 4), ("Локальная", 5)]
+
+    edited = renamed.replace("Первая()", "Первая(Общая)")
+    assert check(edited) == [("Другая", 1), ("Локальная", 4)]
+    assert len(scanned) == 3
+
+
 def test_snapshot_collects_embedded_query_blocks(tmp_path: Path) -> None:
     content = """\
 Процедура Тест()
@@ -271,6 +371,61 @@ def test_snapshot_collects_embedded_query_blocks(tmp_path: Path) -> None:
     assert snapshot.query_line_indices == frozenset({2, 3, 4, 5})
     assert snapshot.query_content_line_tuples is snapshot.query_content_line_tuples
     assert snapshot.query_content_line_tuples[2][3] == "ИЗ Справочник.Номенклатура"
+
+
+def test_query_block_shares_unescaped_parse_and_source_coordinates(monkeypatch) -> None:
+    if snapshot_mod._SDBL_LANGUAGE is None:
+        pytest.skip("SDBL grammar unavailable")
+    head = 'A""Ж'
+    block = QueryTextBlockInfo(
+        start_idx=4,
+        block_lines=(head, "ABC"),
+        content_lines=(
+            QueryTextLineInfo(5, 7, head, head, False),
+            QueryTextLineInfo(6, 3, "ABC", "ABC", False),
+        ),
+    )
+    build = snapshot_mod._parse_unescaped_sdbl
+    builds = 0
+
+    def count_build(lines, source_tree):
+        nonlocal builds
+        builds += 1
+        return build(lines, source_tree)
+
+    monkeypatch.setattr(snapshot_mod, "_parse_unescaped_sdbl", count_build)
+
+    def read(_):
+        return block.unescaped_sdbl_tree.root_node.text
+
+    assert builds == 0
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        assert list(executor.map(read, range(8))) == ['A"Ж\nABC'.encode()] * 8
+    assert builds == 1
+    assert [block.unescaped_lsp_position(0, col) for col in range(5)] == [
+        (4, 7),
+        (4, 8),
+        (4, 9),
+        (4, 11),
+        (4, 11),
+    ]
+    assert block.unescaped_lsp_position(1, 99) == (5, 6)
+    assert block.unescaped_lsp_position(2, 0) == (4, 0)
+
+    source_tree, _ = snapshot_mod._parse_sdbl_query_text("ВЫБРАТЬ Я")
+
+    def reject_reparse(_):
+        pytest.fail("query text without escapes should reuse the source tree")
+
+    monkeypatch.setattr(snapshot_mod, "_TsParser", reject_reparse)
+    plain = QueryTextBlockInfo(
+        start_idx=0,
+        block_lines=("ВЫБРАТЬ Я",),
+        content_lines=(QueryTextLineInfo(1, 0, "ВЫБРАТЬ Я", "ВЫБРАТЬ Я", False),),
+        sdbl_tree=source_tree,
+    )
+    assert plain.unescaped_sdbl_tree.root_node.text == "ВЫБРАТЬ Я".encode()
+    assert plain.unescaped_lsp_position(0, 2) == (0, 1)
 
 
 def test_snapshot_collects_query_after_opening_quote_comments(tmp_path: Path) -> None:

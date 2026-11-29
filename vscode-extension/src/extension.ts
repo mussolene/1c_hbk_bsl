@@ -115,6 +115,9 @@ let resolvedBinaryPath: string | undefined;
 
 interface BslStatus {
   index_mode?: "off" | "symbols" | "full";
+  index_state?: "disabled" | "not_built" | "indexing" | "ready" | "unavailable";
+  config_path?: string | null;
+  config_overrides?: Record<string, string>;
   ready: boolean;
   indexing?: boolean;
   reindex_running?: boolean;
@@ -156,17 +159,19 @@ function formatBytes(bytes: number | undefined): string {
 }
 
 function formatStatusSummary(status: BslStatus): string {
+  const state = status.index_state
+    ? { disabled: "disabled", not_built: "not built", indexing: "indexing", ready: "ready", unavailable: "unavailable" }[status.index_state]
+    : status.indexing ? "indexing" : status.ready ? "ready" : "not built";
   const parts = [
-    `${status.index_mode ?? "full"} · ${status.symbol_count} symbols in ${status.file_count} files`,
+    `${status.index_mode ?? "full"} · ${state} · ${status.symbol_count} symbols in ${status.file_count} files`,
   ];
   if (typeof status.index_size_bytes === "number") {
     parts.push(`${formatBytes(status.index_size_bytes)} on disk`);
   }
-  if (status.indexing) {
-    parts.push("indexing in background");
-  }
-  if (status.over_size_limit) {
-    parts.push(`over ${formatBytes(status.max_size_bytes)} budget`);
+  if (status.max_size_bytes !== undefined) {
+    parts.push(status.max_size_bytes === 0
+      ? "no size limit"
+      : `${status.over_size_limit ? "over " : ""}${formatBytes(status.max_size_bytes)} limit`);
   }
   return parts.join(" · ");
 }
@@ -654,7 +659,17 @@ async function showStatus(): Promise<void> {
   if (!client) { vscode.window.showWarningMessage(`${displayName(ctx)} is not running.`); return; }
   try {
     const status = await client.sendRequest<BslStatus>("bsl/status", {});
-    vscode.window.showInformationMessage(`BSL Index: ${formatStatusSummary(status)}`);
+    const overrides = Object.entries(status.config_overrides ?? {})
+      .map(([key, source]) => `${key} (${source})`).join(", ");
+    const details = [
+      formatStatusSummary(status),
+      status.workspace_root && `Workspace: ${status.workspace_root}`,
+      status.db_path && status.db_path !== ":memory:" && `Index: ${status.db_path}`,
+      status.config_path !== undefined && `Config: ${status.config_path ?? "built-in defaults"}`,
+      overrides && `Overrides: ${overrides}`,
+    ].filter(Boolean).join("\n");
+    logLine(details);
+    vscode.window.showInformationMessage(`BSL Index: ${details}`);
     if (statusBarItem) {
       statusBarItem.text = status.indexing
         ? `$(sync~spin) BSL: ${status.symbol_count}`

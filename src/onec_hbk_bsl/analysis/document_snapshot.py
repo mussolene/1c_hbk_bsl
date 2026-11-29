@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import threading
+from array import array
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -37,7 +38,11 @@ from onec_hbk_bsl.analysis.source_positions import line_start_offsets
 from onec_hbk_bsl.analysis.symbols import Symbol
 
 if TYPE_CHECKING:
-    from onec_hbk_bsl.analysis.semantic_facts import FactRevision
+    from onec_hbk_bsl.analysis.semantic_facts import (
+        FactRevision,
+        UnusedVariableFact,
+        UnusedVariableScopeCache,
+    )
 
 try:
     import tree_sitter_hbk as _ts_bsl
@@ -1008,6 +1013,13 @@ class QueryTextBlockInfo:
     sdbl_has_errors: bool = False
     content_line_tuples: tuple[QueryContentLineTuple, ...] = ()
 
+    _unescaped_sdbl: tuple[Any | None, tuple[range | array[int], ...]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _unescaped_sdbl_lock: Any = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+
     @property
     def query_text(self) -> str:
         return "\n".join(line.head for line in self.content_lines)
@@ -1022,6 +1034,75 @@ class QueryTextBlockInfo:
         line = self.content_lines[row]
         character = line.content_base + utf8_byte_offset_to_lsp_character(line.head, utf8_col)
         return line.line_no - 1, character
+
+    def _get_unescaped_sdbl(self) -> tuple[Any | None, tuple[range | array[int], ...]]:
+        parsed = self._unescaped_sdbl
+        if parsed is None:
+            # Query rule groups may run in different threads on the same snapshot.
+            with self._unescaped_sdbl_lock:
+                parsed = self._unescaped_sdbl
+                if parsed is None:
+                    parsed = _parse_unescaped_sdbl(self.content_lines, self.sdbl_tree)
+                    object.__setattr__(self, "_unescaped_sdbl", parsed)
+        return parsed
+
+    @property
+    def unescaped_sdbl_tree(self) -> Any | None:
+        """SDBL tree with doubled BSL string quotes decoded."""
+        tree, _ = self._get_unescaped_sdbl()
+        # Rules can inspect the same parse concurrently using separate handles.
+        return tree.copy() if tree is not None else None
+
+    def unescaped_lsp_position(self, row: int, utf8_col: int) -> tuple[int, int]:
+        """Map a byte position in the decoded query to its source location."""
+        if row < 0 or row >= len(self.content_lines):
+            return self.start_idx, 0
+        line = self.content_lines[row]
+        _, byte_maps = self._get_unescaped_sdbl()
+        byte_map = byte_maps[row] if row < len(byte_maps) else ()
+        original_col = byte_map[min(max(utf8_col, 0), len(byte_map) - 1)] if byte_map else 0
+        return line.line_no - 1, line.content_base + original_col
+
+
+def _unescape_query_line(head: str) -> tuple[str, range | array[int]]:
+    if head.isascii() and '""' not in head:
+        return head, range(len(head) + 1)
+
+    chars: list[str] = []
+    byte_map = array("I", [0])
+    idx = 0
+    while idx < len(head):
+        char = head[idx]
+        original_end = idx + 1
+        idx += 2 if char == '"' and idx + 1 < len(head) and head[idx + 1] == '"' else 1
+        chars.append(char)
+        byte_map.extend([original_end] * len(char.encode("utf-8")))
+    return "".join(chars), byte_map
+
+
+def _parse_unescaped_sdbl(
+    content_lines: tuple[QueryTextLineInfo, ...],
+    source_tree: Any | None,
+) -> tuple[Any | None, tuple[range | array[int], ...]]:
+    if _SDBL_LANGUAGE is None or _TsParser is None:
+        return None, ()
+
+    text_lines: list[str] = []
+    byte_maps: list[range | array[int]] = []
+    for line in content_lines:
+        text, byte_map = _unescape_query_line(line.head)
+        text_lines.append(text)
+        byte_maps.append(byte_map)
+        if text != line.head:
+            source_tree = None
+    if source_tree is not None:
+        return source_tree.copy(), tuple(byte_maps)
+
+    query_text = "\n".join(text_lines)
+    if not query_text.strip():
+        return None, ()
+    parser = _TsParser(_SDBL_LANGUAGE)
+    return parser.parse(query_text.encode("utf-8")), tuple(byte_maps)
 
 
 def _parse_sdbl_query_text(query_text: str) -> tuple[Any | None, bool]:
@@ -1735,8 +1816,13 @@ class DocumentSnapshot:
     _blank_line_flags: list[bool] | None = None
     _has_parse_errors: bool | None = None
     _ts_node_groups: dict[str, list[Any]] | None = None
-    _complexity_metrics_cache: dict[tuple[tuple[int, int], ...], list[tuple[int, int]]] | None = (
-        None
+    _complexity_metrics_cache: dict[tuple[int, int, str], tuple[int, int]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _module_body_complexity_metrics: tuple[int, int] | None = None
+    _unused_variable_facts: tuple[UnusedVariableFact, ...] | None = None
+    unused_variable_scope_cache: UnusedVariableScopeCache | None = field(
+        default=None, repr=False, compare=False
     )
     _module_body_complexity_facts_cache: (
         dict[tuple[int, str], list[CognitiveComplexityFact]] | None
@@ -1980,29 +2066,58 @@ class DocumentSnapshot:
                             self._ts_node_groups[node_type].append(node)
             return {node_type: self._ts_node_groups.get(node_type, []) for node_type in node_types}
 
-    def complexity_metrics_for_procs(
-        self,
-        procs: list[ProcInfo],
-    ) -> list[tuple[int, int]]:
-        """Return cached ``(cognitive, mccabe)`` metrics for procedures."""
-        key = tuple((proc.start_idx, proc.end_idx) for proc in procs)
-        if self._complexity_metrics_cache is None:
-            self._complexity_metrics_cache = {}
-        cached = self._complexity_metrics_cache.get(key)
-        if cached is not None:
-            return cached
-        metrics = [
-            _calc_complexity_metrics_from_lines(
-                self.lines,
-                proc.start_idx,
-                proc.end_idx,
-                masked_lines=self.counter_lines,
-                proc_name=proc.name,
-            )
-            for proc in procs
-        ]
-        self._complexity_metrics_cache[key] = metrics
+    @property
+    def unused_variable_facts(self) -> tuple[UnusedVariableFact, ...]:
+        from onec_hbk_bsl.analysis.semantic_facts import collect_unused_variable_facts
+
+        with self._cache_lock:
+            if self._unused_variable_facts is None:
+                self._unused_variable_facts = collect_unused_variable_facts(
+                    self, self.unused_variable_scope_cache
+                )
+            return self._unused_variable_facts
+
+    def complexity_metrics_for_procs(self, procs: list[ProcInfo]) -> list[tuple[int, int]]:
+        """Reuse each procedure's metrics for every selection and order."""
+        metrics: list[tuple[int, int]] = []
+        with self._cache_lock:
+            for proc in procs:
+                key = (proc.start_idx, proc.end_idx, proc.name)
+                result = self._complexity_metrics_cache.get(key)
+                if result is None:
+                    result = _calc_complexity_metrics_from_lines(
+                        self.lines,
+                        proc.start_idx,
+                        proc.end_idx,
+                        masked_lines=self.counter_lines,
+                        proc_name=proc.name,
+                    )
+                    self._complexity_metrics_cache[key] = result
+                metrics.append(result)
         return metrics
+
+    def _calculate_module_body_complexity(self) -> tuple[int, int]:
+        ranges: list[tuple[int, int]] = []
+        cursor = 0
+        for proc in sorted(self.procedures, key=lambda item: item.start_idx):
+            if cursor < proc.start_idx:
+                ranges.append((cursor, proc.start_idx - 1))
+            cursor = max(cursor, proc.end_idx + 1)
+        if cursor < len(self.lines):
+            ranges.append((cursor, len(self.lines) - 1))
+
+        cognitive = mccabe = 0
+        for start_idx, end_idx in ranges:
+            section_cognitive, section_mccabe = _calc_complexity_metrics_from_lines(
+                self.lines,
+                start_idx - 1,
+                end_idx + 1,
+                masked_lines=self.counter_lines,
+            )
+            cognitive += section_cognitive
+            # The implicit entry path counts only for procedures and functions.
+            mccabe += section_mccabe - 1
+        return cognitive, mccabe
 
     def module_body_cognitive_complexity_facts(
         self,
@@ -2027,25 +2142,11 @@ class DocumentSnapshot:
         if cached is not None:
             return cached
 
-        ranges: list[tuple[int, int]] = []
-        cursor = 0
-        for proc in sorted(self.procedures, key=lambda item: item.start_idx):
-            if cursor < proc.start_idx:
-                ranges.append((cursor, proc.start_idx - 1))
-            cursor = max(cursor, proc.end_idx + 1)
-        if cursor < len(self.lines):
-            ranges.append((cursor, len(self.lines) - 1))
-
-        complexity = 0
-        for start_idx, end_idx in ranges:
-            cognitive, mccabe = _calc_complexity_metrics_from_lines(
-                self.lines,
-                start_idx - 1,
-                end_idx + 1,
-                masked_lines=self.counter_lines,
-            )
-            # Only methods have the implicit entry path counted by McCabe.
-            complexity += cognitive if metric == "cognitive" else mccabe - 1
+        with self._cache_lock:
+            if self._module_body_complexity_metrics is None:
+                self._module_body_complexity_metrics = self._calculate_module_body_complexity()
+            cognitive, mccabe = self._module_body_complexity_metrics
+        complexity = cognitive if metric == "cognitive" else mccabe
 
         facts: list[CognitiveComplexityFact] = []
         if complexity > max_complexity:
@@ -3183,6 +3284,7 @@ def build_document_snapshot(
     content: str,
     tree: Any | None = None,
     parser: BslParser | None = None,
+    unused_variable_scope_cache: UnusedVariableScopeCache | None = None,
 ) -> DocumentSnapshot:
     """Build a shared snapshot for one BSL document."""
 
@@ -3190,4 +3292,9 @@ def build_document_snapshot(
     effective_tree = (
         tree if tree is not None else effective_parser.parse_content(content, file_path=path)
     )
-    return DocumentSnapshot(path=path, content=content, tree=effective_tree)
+    return DocumentSnapshot(
+        path=path,
+        content=content,
+        tree=effective_tree,
+        unused_variable_scope_cache=unused_variable_scope_cache,
+    )

@@ -4110,38 +4110,8 @@ class PairingBrokenTransactionRule(DiagnosticRuntimeRule):
     code = "BSL230"
     _begin_names = frozenset({"начатьтранзакцию", "begintransaction"})
     _pair_specs = (
-        (
-            frozenset(
-                {
-                    "начатьтранзакцию",
-                    "begintransaction",
-                    "зафиксироватьтранзакцию",
-                    "committransaction",
-                }
-            ),
-            {
-                "начатьтранзакцию": "ЗафиксироватьТранзакцию",
-                "begintransaction": "CommitTransaction",
-                "зафиксироватьтранзакцию": "НачатьТранзакцию",
-                "committransaction": "BeginTransaction",
-            },
-        ),
-        (
-            frozenset(
-                {
-                    "начатьтранзакцию",
-                    "begintransaction",
-                    "отменитьтранзакцию",
-                    "rollbacktransaction",
-                }
-            ),
-            {
-                "начатьтранзакцию": "ОтменитьТранзакцию",
-                "begintransaction": "RollbackTransaction",
-                "отменитьтранзакцию": "НачатьТранзакцию",
-                "rollbacktransaction": "BeginTransaction",
-            },
-        ),
+        _begin_names | {"зафиксироватьтранзакцию", "committransaction"},
+        _begin_names | {"отменитьтранзакцию", "rollbacktransaction"},
     )
 
     def run(self, context: DiagnosticDocumentContext) -> list[Diagnostic]:
@@ -4161,7 +4131,7 @@ class PairingBrokenTransactionRule(DiagnosticRuntimeRule):
     def _check_calls(
         self, storage: DiagnosticStorage, calls: list[dict[str, Any]], lines: list[str]
     ) -> None:
-        for allowed_names, pair_names in self._pair_specs:
+        for allowed_names in self._pair_specs:
             begin_stack: list[dict[str, Any]] = []
             for call in calls:
                 name_cf = str(call["name"]).casefold()
@@ -4172,16 +4142,14 @@ class PairingBrokenTransactionRule(DiagnosticRuntimeRule):
                 elif begin_stack:
                     begin_stack.pop()
                 else:
-                    self._add_call(storage, call, pair_names[name_cf], lines)
+                    self._add_call(storage, call, lines)
             for call in begin_stack:
-                name_cf = str(call["name"]).casefold()
-                self._add_call(storage, call, pair_names[name_cf], lines)
+                self._add_call(storage, call, lines)
 
     def _add_call(
         self,
         storage: DiagnosticStorage,
         call: dict[str, Any],
-        pair_name: str,
         lines: list[str],
     ) -> None:
         line_idx = int(call["line"]) - 1
@@ -6596,10 +6564,7 @@ class CoreDiagnosticsRule(DiagnosticRuntimeRule):
                 candidate_nodes=candidate_nodes,
             )
         if code == "BSL007":
-            return model.validate_bsl007_unused_local_variable(
-                lines=context.lines,
-                snapshot=snapshot,
-            )
+            return model.validate_bsl007_unused_local_variable(snapshot=snapshot)
         if code == "BSL008":
             diags: list[Diagnostic] = []
             for proc_model in context.procedure_models:

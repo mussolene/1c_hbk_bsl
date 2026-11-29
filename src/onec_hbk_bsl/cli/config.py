@@ -61,8 +61,9 @@ _CONFIG_SECTION = "onec-hbk-bsl"
 class BslConfig:
     """Merged project configuration from native TOML and BSLLS JSON."""
 
-    def __init__(self, data: dict[str, Any]) -> None:
+    def __init__(self, data: dict[str, Any], *, source_path: Path | None = None) -> None:
         self._data = data
+        self.source_path = source_path
 
     def has(self, key: str) -> bool:
         """Return whether this source explicitly defines *key*."""
@@ -263,9 +264,17 @@ class BslConfig:
 class ResolvedConfig(BslConfig):
     """Immutable configuration snapshot shared by every public adapter."""
 
-    __slots__ = ()
+    __slots__ = ("overrides",)
 
-    def __init__(self, data: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        data: dict[str, Any],
+        *,
+        source_path: Path | None = None,
+        overrides: Mapping[str, str] | None = None,
+    ) -> None:
+        object.__setattr__(self, "source_path", source_path)
+        object.__setattr__(self, "overrides", MappingProxyType(dict(overrides or {})))
         frozen = {key: _freeze_config_value(value) for key, value in data.items()}
         object.__setattr__(self, "_data", MappingProxyType(frozen))
 
@@ -540,7 +549,12 @@ def resolve_config(
     else:
         resolved["index-exclude"] = resolved["exclude"]
 
-    snapshot = ResolvedConfig(resolved)
+    overrides = {
+        key: "argument" if explicit is not _UNSET else "environment"
+        for key, explicit in explicit_values.items()
+        if explicit is not _UNSET or environment_layer.has(key)
+    }
+    snapshot = ResolvedConfig(resolved, source_path=project_layer.source_path, overrides=overrides)
     # Eager validation keeps adapter failures deterministic and source-independent.
     _ = (
         snapshot.select,
@@ -592,7 +606,7 @@ def load_config(search_from: str | None = None) -> BslConfig:
                     data = tomllib.load(f)
                 # Support [onec-hbk-bsl] section or root-level keys
                 section = data.get(_CONFIG_SECTION, data)
-                return BslConfig({**bslls, **section})
+                return BslConfig({**bslls, **section}, source_path=cfg_file)
             except Exception:
                 pass
 
@@ -604,11 +618,11 @@ def load_config(search_from: str | None = None) -> BslConfig:
                     data = tomllib.load(f)
                 section = data.get("tool", {}).get(_CONFIG_SECTION)
                 if section:
-                    return BslConfig({**bslls, **section})
+                    return BslConfig({**bslls, **section}, source_path=pyproject)
             except Exception:
                 pass
 
         if bslls_file.is_file():
-            return BslConfig(bslls)
+            return BslConfig(bslls, source_path=bslls_file)
 
     return _EMPTY

@@ -60,9 +60,16 @@ Windows x64.
 | `onecHbkBsl.dockerContainer` | Имя Docker-контейнера |
 
 Коды правил и совместимые псевдонимы перечислены в
-[каталоге диагностик](diagnostic-rules.md). Настройки анализа проекта лучше
-хранить в `onec-hbk-bsl.toml`, а настройки запуска сервера и редактора — в
-VS Code Settings.
+[каталоге диагностик](diagnostic-rules.md). Храните общие настройки анализа
+и индекса в [`onec-hbk-bsl.toml`](public-surface.md).
+Оставьте `indexMode = project`, `indexMaxBytes = -1` и пустые списки
+`diagnostics.select` и `diagnostics.ignore`. При этих значениях расширение
+сохраняет настройки проекта и унаследованное окружение. Явные значения в
+настройках расширения передаются серверу через `BSL_*` и имеют приоритет над TOML.
+
+Отступы при форматировании в VS Code задаёт редактор через `editor.tabSize`
+и `editor.insertSpaces`. Для одинакового форматирования в CLI и редакторе
+согласуйте эти значения с `indent-size` и `insert-spaces` в TOML.
 
 Сообщение в панели Problems содержит конкретную причину срабатывания, например
 имя устаревшего метода и рекомендуемую замену. Повторения с одинаковыми кодом и
@@ -163,8 +170,16 @@ and Windows x64.
 | `onecHbkBsl.dockerContainer` | Docker container name |
 
 Rule codes and compatible aliases are listed in the
-[diagnostic catalog](diagnostic-rules.md). Keep project analysis settings in
-`onec-hbk-bsl.toml` and server/editor startup settings in VS Code Settings.
+[diagnostic catalog](diagnostic-rules.md). Keep shared analysis and index
+settings in [`onec-hbk-bsl.toml`](public-surface.md).
+Leave `indexMode` at `project`, `indexMaxBytes` at `-1`, and the
+`diagnostics.select` and `diagnostics.ignore` lists empty to use the project
+and inherited environment settings. Explicit extension overrides reach the
+server through `BSL_*` variables, which take precedence over TOML.
+
+VS Code supplies `editor.tabSize` and `editor.insertSpaces` when formatting.
+Match them with TOML's `indent-size` and `insert-spaces` for consistent
+formatting across the CLI and editor.
 
 After changing the server path or diagnostic settings, run
 `Developer: Reload Window`.

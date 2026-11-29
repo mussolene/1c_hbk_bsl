@@ -123,18 +123,22 @@ def _resolve_existing_or_parent(path: Path) -> Path:
     return path.parent.resolve(strict=False) / path.name
 
 
-def _resolve_workspace_root(workspace_root: str | None = None) -> str:
-    requested = workspace_root or _WORKSPACE
+def _resolve_workspace_root(
+    workspace_root: str | None = None, *, startup_root: str | None = None
+) -> str:
+    default_root = startup_root or _WORKSPACE
+    allowed_roots = (Path(startup_root),) if startup_root is not None else _ALLOWED_WORKSPACE_ROOTS
+    requested = workspace_root or default_root
     raw = Path(requested)
     if not raw.is_absolute():
-        raw = Path(_WORKSPACE) / raw
+        raw = Path(default_root) / raw
 
     lexical = Path(os.path.abspath(raw))
-    if not any(_is_within(lexical, root) for root in _ALLOWED_WORKSPACE_ROOTS):
+    if not any(_is_within(lexical, root) for root in allowed_roots):
         raise WorkspacePathError(str(requested))
 
     resolved = _resolve_existing_or_parent(lexical)
-    if not any(_is_within(resolved, root) for root in _ALLOWED_WORKSPACE_ROOTS):
+    if not any(_is_within(resolved, root) for root in allowed_roots):
         raise WorkspacePathError(str(requested))
     return str(resolved)
 
@@ -142,13 +146,14 @@ def _resolve_workspace_root(workspace_root: str | None = None) -> str:
 def _resolve_mcp_config(
     workspace_root: str | None = None,
     *,
+    startup_root: str | None = None,
     select: str | None = None,
     ignore: str | None = None,
     indent_size: int | None = None,
     insert_spaces: bool | None = None,
 ) -> ResolvedConfig:
     """Resolve MCP tool options through the shared configuration pipeline."""
-    root = _resolve_workspace_root(workspace_root)
+    root = _resolve_workspace_root(workspace_root, startup_root=startup_root)
     explicit: dict[str, object] = {}
     if select is not None and select.strip():
         explicit["select"] = normalize_rule_code_set(select.split(","))
@@ -159,11 +164,6 @@ def _resolve_mcp_config(
     if insert_spaces is not None:
         explicit["insert_spaces"] = insert_spaces
     return resolve_config(load_config(root), **explicit)
-
-
-def _workspace_db_path(workspace_root: str | None) -> str:
-    path = resolve_index_db_path(_resolve_workspace_root(workspace_root))
-    return path if path == ":memory:" else str(Path(path).resolve())
 
 
 def _get_parser() -> BslParser:
@@ -245,15 +245,28 @@ class _McpApp(FastMCP):
         return app
 
 
-def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
+def create_mcp_app(
+    *, host: str = "127.0.0.1", port: int = 8000, workspace: str | None = None
+) -> FastMCP:
     """Create and return the FastMCP application with all BSL tools registered."""
     runtime = McpRuntime(int(os.environ.get("MCP_INDEX_CACHE_LIMIT", "4")))
     diagnostic_pages = runtime.diagnostic_pages
+    startup_root = str(Path(workspace).resolve()) if workspace is not None else None
+    resolve_workspace = partial(_resolve_workspace_root, startup_root=startup_root)
+    resolve_workspace_config = partial(_resolve_mcp_config, startup_root=startup_root)
+    resolve_path = partial(_resolve_path, startup_root=startup_root)
+    autoindex_task: asyncio.Task | None = None
+
+    def workspace_db_path(workspace_root: str | None) -> str:
+        if resolve_workspace_config(workspace_root).index_mode == "off":
+            return ":memory:"
+        path = resolve_index_db_path(resolve_workspace(workspace_root))
+        return path if path == ":memory:" else str(Path(path).resolve())
 
     def get_workspace(workspace_root: str | None):
         return runtime.workspace(
-            _workspace_db_path(workspace_root),
-            lambda: _resolve_mcp_config(workspace_root).index_max_bytes,
+            workspace_db_path(workspace_root),
+            lambda: resolve_workspace_config(workspace_root).index_max_bytes,
         )
 
     def check_diagnostics(
@@ -265,8 +278,8 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         select: str | None = None,
         ignore: str | None = None,
     ) -> dict:
-        path = _resolve_path(file_path, workspace_root=workspace_root)
-        config = _resolve_mcp_config(workspace_root, select=select, ignore=ignore)
+        path = resolve_path(file_path, workspace_root=workspace_root)
+        config = resolve_workspace_config(workspace_root, select=select, ignore=ignore)
         index = get_workspace(workspace_root).index
 
         def revision(settings: ResolvedConfig) -> tuple:
@@ -281,7 +294,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         if compact is not None:
             index.wait_for_background_migration()
             request = (
-                _resolve_workspace_root(workspace_root),
+                resolve_workspace(workspace_root),
                 path,
                 include_unused,
                 compact.model_dump_json(exclude={"cursor"}),
@@ -302,7 +315,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         if compact is not None:
             rows = filter_diagnostic_rows(issues, unused, compact)
             if len(rows) > compact.page_size and before != revision(
-                _resolve_mcp_config(workspace_root, select=select, ignore=ignore)
+                resolve_workspace_config(workspace_root, select=select, ignore=ignore)
             ):
                 raise ValueError(
                     "Diagnostic inputs changed during analysis. Restart without a cursor."
@@ -318,18 +331,40 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "diagnostics": diags,
         }
 
-    def workspace_tool(*, heavy: bool = False, writes_index: bool = False):
+    async def autoindex_workspace() -> None:
+        assert startup_root is not None
+        try:
+            config = resolve_workspace_config()
+            if config.index_mode == "off":
+                return
+            db_path = workspace_db_path(None)
+
+            def index_empty_workspace() -> None:
+                status = SymbolIndex.read_status(startup_root, config, db_path)
+                if not status["ready"]:
+                    get_workspace(None).get_indexer().index_workspace(startup_root)
+
+            await runtime.run(index_empty_workspace, heavy=True, write_db=db_path)
+        except Exception:
+            logger.exception("MCP background indexing failed for %s", startup_root)
+
+    def workspace_tool(
+        *, heavy: bool = False, writes_index: bool = False, starts_index: bool = True
+    ):
         def decorate(fn):
             bind = signature(fn).bind
 
             @wraps(fn)
             async def invoke(*args, **kwargs):
+                nonlocal autoindex_task
                 try:
                     write_db = None
                     if writes_index:
                         arguments = bind(*args, **kwargs).arguments
                         workspace = arguments.get("workspace_root") or arguments.get("workspace")
-                        write_db = _workspace_db_path(workspace)
+                        write_db = workspace_db_path(workspace)
+                    if starts_index and startup_root is not None and autoindex_task is None:
+                        autoindex_task = asyncio.create_task(autoindex_workspace())
                     return await runtime.run(
                         partial(fn, *args, **kwargs), heavy=heavy, write_db=write_db
                     )
@@ -345,8 +380,9 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         name="onec-hbk-bsl",
         instructions=(
             "BSL (1C Enterprise) static analysis server. "
-            "Use bsl_status first to verify the index is ready. "
-            "Then use bsl_find_symbol, bsl_callers, bsl_callees, etc. "
+            "Use bsl_status to inspect index readiness. "
+            "On a fresh CLI server, the first workspace operation starts indexing. "
+            "Use bsl_find_symbol, bsl_callers, bsl_callees, etc. "
             "to explore the codebase."
         ),
         host=host,
@@ -399,7 +435,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
     @mcp.tool(
         description="Return current indexing status: counts, size, ready state, and indexing state."
     )
-    @workspace_tool()
+    @workspace_tool(starts_index=False)
     def bsl_status(
         workspace_root: Annotated[
             str | None, "Workspace root for the index (defaults to server WORKSPACE_ROOT)"
@@ -411,28 +447,11 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Returns stats: symbol count, file count, index size, last indexed git commit, workspace root.
         Call this first to confirm the index is populated before searching.
         """
-        ws = _resolve_workspace_root(workspace_root)
-        index = get_workspace(workspace_root).index
-        stats = index.get_stats()
-        running, pending = runtime.index_activity(index.db_path)
-        return {
-            "ready": bool(stats["symbol_count"] or stats["indexed_at"]),
-            "indexing": running or pending,
-            "reindex_running": running,
-            "reindex_pending": pending,
-            "symbol_count": stats["symbol_count"],
-            "file_count": stats["file_count"],
-            "call_count": stats["call_count"],
-            "meta_object_count": stats.get("meta_object_count", 0),
-            "index_size_bytes": stats.get("index_size_bytes", 0),
-            "db_size_bytes": stats.get("db_size_bytes", 0),
-            "wal_size_bytes": stats.get("wal_size_bytes", 0),
-            "shm_size_bytes": stats.get("shm_size_bytes", 0),
-            "last_commit": stats["last_commit"],
-            "indexed_at": stats["indexed_at"],
-            "workspace_root": stats["workspace_root"] or ws,
-            "db_path": getattr(index, "db_path", resolve_index_db_path(ws)),
-        }
+        ws = resolve_workspace(workspace_root)
+        config = resolve_workspace_config(workspace_root)
+        db_path = workspace_db_path(workspace_root)
+        running, pending = runtime.index_activity(db_path)
+        return SymbolIndex.read_status(ws, config, db_path, running=running, pending=pending)
 
     # ------------------------------------------------------------------
     # bsl_find_symbol
@@ -511,7 +530,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
 
         Useful for building a quick outline of a module.
         """
-        path = _resolve_path(file_path, workspace_root=workspace_root)
+        path = resolve_path(file_path, workspace_root=workspace_root)
         rows = get_workspace(workspace_root).index.get_file_symbols(path)
         return {
             "file_path": path,
@@ -828,8 +847,9 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Returns the number of symbols and call edges indexed.
         This is a mutating operation — it modifies the SQLite database.
         """
-        path = _resolve_path(file_path, workspace_root=workspace_root)
-        result = get_workspace(workspace_root).get_indexer().index_file(path)
+        path = resolve_path(file_path, workspace_root=workspace_root)
+        ws = resolve_workspace(workspace_root)
+        result = get_workspace(ws).get_indexer(ws).index_file(path)
         return {
             "file_path": path,
             "symbols_indexed": result.get("symbols", 0),
@@ -983,7 +1003,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Returns:
             Dict with ``content``, ``total_lines``, ``start_line``, ``end_line``.
         """
-        path = _resolve_path(file_path, workspace_root=workspace_root)
+        path = resolve_path(file_path, workspace_root=workspace_root)
         try:
             text = Path(path).read_text(encoding="utf-8")
         except OSError as exc:
@@ -1036,7 +1056,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         search_type='both'    — runs both and merges results.
         """
         results: dict = {"query": query, "search_type": search_type}
-        ws = _resolve_workspace_root(workspace_root)
+        ws = resolve_workspace(workspace_root)
 
         if search_type in ("symbol", "both"):
             rows = get_workspace(workspace_root).index.find_symbol(
@@ -1064,7 +1084,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             workspace = Path(ws)
             bsl_files = (
                 [
-                    Path(_resolve_path(str(path), workspace_root=ws))
+                    Path(resolve_path(str(path), workspace_root=ws))
                     for path in workspace.rglob("*.bsl")
                 ]
                 if workspace.is_dir()
@@ -1136,13 +1156,13 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Returns:
             Dict with ``formatted`` text, ``changed`` flag, and (if write=True) ``written``.
         """
-        path = _resolve_path(file_path, workspace_root=workspace_root)
+        path = resolve_path(file_path, workspace_root=workspace_root)
         try:
             original = Path(path).read_text(encoding="utf-8")
         except OSError as exc:
             return {"error": str(exc), "file_path": path}
 
-        config = _resolve_mcp_config(
+        config = resolve_workspace_config(
             workspace_root,
             indent_size=indent_size,
             insert_spaces=insert_spaces,
@@ -1209,7 +1229,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
                 index,
                 old_name,
                 new_name,
-                path_validator=lambda path: _resolve_path(path, workspace_root=workspace_root),
+                path_validator=lambda path: resolve_path(path, workspace_root=workspace_root),
             )
             result = plan.as_dict()
             result["dry_run"] = not apply
@@ -1250,7 +1270,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
 
         Fixable rules: BSL009, BSL055, BSL060.
         """
-        path = _resolve_path(file_path, workspace_root=workspace_root)
+        path = resolve_path(file_path, workspace_root=workspace_root)
         if not Path(path).exists():
             return {"error": f"File not found: {path}", "file_path": path}
 
@@ -1323,15 +1343,15 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             Dict with ``file_count``, ``total_lines``, and ``files`` list.
             Each file entry has: path, size_bytes, line_count, symbol_count (if indexed).
         """
-        ws = _resolve_workspace_root(workspace_root)
+        ws = resolve_workspace(workspace_root)
         root = (
-            Path(_resolve_path(directory, workspace_root=workspace_root)) if directory else Path(ws)
+            Path(resolve_path(directory, workspace_root=workspace_root)) if directory else Path(ws)
         )
         if not root.is_dir():
             return {"error": f"Not a directory: {root}"}
 
         bsl_files = sorted(
-            Path(_resolve_path(str(path), workspace_root=ws)) for path in root.rglob("*.bsl")
+            Path(resolve_path(str(path), workspace_root=ws)) for path in root.rglob("*.bsl")
         )
         total_lines = 0
         files_info: list[dict] = []
@@ -1514,11 +1534,11 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Returns:
             Dict with objects count, members count, or error.
         """
-        ws = _resolve_workspace_root(workspace_root or workspace)
+        ws = resolve_workspace(workspace_root or workspace)
         resolved_config_root = (
-            _resolve_path(config_root, workspace_root=ws) if config_root is not None else None
+            resolve_path(config_root, workspace_root=ws) if config_root is not None else None
         )
-        indexer = get_workspace(ws).get_indexer()
+        indexer = get_workspace(ws).get_indexer(ws)
         result = indexer.index_metadata(ws, config_root=resolved_config_root)
         if isinstance(result, dict):
             result["metadata_kind_registry"] = defs_snapshot()
@@ -1532,13 +1552,15 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_path(file_path: str, workspace_root: str | None = None) -> str:
+def _resolve_path(
+    file_path: str, workspace_root: str | None = None, *, startup_root: str | None = None
+) -> str:
     """
     Resolve *file_path* to an absolute path.
 
     If *file_path* is relative, it is joined against WORKSPACE_ROOT.
     """
-    workspace = Path(_resolve_workspace_root(workspace_root))
+    workspace = Path(_resolve_workspace_root(workspace_root, startup_root=startup_root))
     requested = Path(file_path)
     raw = requested if requested.is_absolute() else workspace / requested
     lexical = Path(os.path.abspath(raw))

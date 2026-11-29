@@ -21,8 +21,7 @@ def _query_block_has_escaped_empty_comparison_tail(last_content: str) -> bool:
 
 
 def _bsl235_diag_from_sdbl_tree(path: str, block: Any) -> Any | None:
-    tree, byte_maps = _parse_unescaped_sdbl_query_text(block)
-    root = getattr(tree, "root_node", None)
+    root = getattr(block.unescaped_sdbl_tree, "root_node", None)
     if root is None:
         return None
     if not getattr(root, "has_error", False):
@@ -32,12 +31,8 @@ def _bsl235_diag_from_sdbl_tree(path: str, block: Any) -> Any | None:
     if not _sdbl_error_tree_has_relevant_error(root):
         return None
 
-    start_line, start_char = _unescaped_lsp_position(
-        block, byte_maps, root.start_point[0], root.start_point[1]
-    )
-    end_line, end_char = _unescaped_lsp_position(
-        block, byte_maps, root.end_point[0], root.end_point[1]
-    )
+    start_line, start_char = block.unescaped_lsp_position(root.start_point[0], root.start_point[1])
+    end_line, end_char = block.unescaped_lsp_position(root.end_point[0], root.end_point[1])
     if (end_line, end_char) <= (start_line, start_char):
         return None
 
@@ -186,61 +181,6 @@ def _bsl235_diag_from_content_lines(
     )
 
 
-def _unescape_bsl_query_head(head: str) -> tuple[str, list[int]]:
-    """Return SDBL text for a query line and UTF-8 byte offset to BSL column map."""
-
-    out: list[str] = []
-    byte_to_original_col = [0]
-    idx = 0
-    while idx < len(head):
-        if head[idx] == '"' and idx + 1 < len(head) and head[idx + 1] == '"':
-            char = '"'
-            original_end = idx + 1
-            idx += 2
-        else:
-            char = head[idx]
-            original_end = idx + 1
-            idx += 1
-        out.append(char)
-        encoded_len = len(char.encode("utf-8"))
-        byte_to_original_col.extend([original_end] * encoded_len)
-    return "".join(out), byte_to_original_col
-
-
-def _parse_unescaped_sdbl_query_text(block: Any) -> tuple[Any | None, list[list[int]]]:
-    from onec_hbk_bsl.analysis import document_snapshot as _snapshot
-
-    if _snapshot._SDBL_LANGUAGE is None or _snapshot._TsParser is None:
-        return None, []
-
-    unescaped_lines: list[str] = []
-    byte_maps: list[list[int]] = []
-    for line in getattr(block, "content_lines", ()) or ():
-        unescaped, byte_map = _unescape_bsl_query_head(line.head)
-        unescaped_lines.append(unescaped)
-        byte_maps.append(byte_map)
-    query_text = "\n".join(unescaped_lines)
-    if not query_text.strip():
-        return None, []
-
-    parser = _snapshot._TsParser(_snapshot._SDBL_LANGUAGE)
-    return parser.parse(query_text.encode("utf-8")), byte_maps
-
-
-def _unescaped_lsp_position(
-    block: Any,
-    byte_maps: list[list[int]],
-    row: int,
-    utf8_col: int,
-) -> tuple[int, int]:
-    if row < 0 or row >= len(getattr(block, "content_lines", ())):
-        return getattr(block, "start_idx", 0), 0
-    line = block.content_lines[row]
-    byte_map = byte_maps[row] if row < len(byte_maps) else []
-    original_col = byte_map[min(max(utf8_col, 0), len(byte_map) - 1)] if byte_map else 0
-    return line.line_no - 1, line.content_base + original_col
-
-
 def _sdbl_string_nodes_from_root(root: Any) -> list[Any]:
     out: list[Any] = []
 
@@ -256,8 +196,7 @@ def _sdbl_string_nodes_from_root(root: Any) -> list[Any]:
 
 
 def _bsl220_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
-    tree, byte_maps = _parse_unescaped_sdbl_query_text(block)
-    root = getattr(tree, "root_node", None)
+    root = getattr(block.unescaped_sdbl_tree, "root_node", None)
     if root is None:
         return []
 
@@ -266,12 +205,10 @@ def _bsl220_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
     for node in _sdbl_string_nodes_from_root(root):
         if node.start_point[0] == node.end_point[0]:
             continue
-        start_line, start_character = _unescaped_lsp_position(
-            block, byte_maps, node.start_point[0], node.start_point[1] + 1
+        start_line, start_character = block.unescaped_lsp_position(
+            node.start_point[0], node.start_point[1] + 1
         )
-        end_line, end_character = _unescaped_lsp_position(
-            block, byte_maps, node.end_point[0], node.end_point[1]
-        )
+        end_line, end_character = block.unescaped_lsp_position(node.end_point[0], node.end_point[1])
         diags.append(
             _diag.Diagnostic(
                 file=path,
@@ -334,8 +271,7 @@ def _sdbl_like_expression_source_ranges_by_start(
 
 
 def _bsl269_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
-    tree, byte_maps = _parse_unescaped_sdbl_query_text(block)
-    root = getattr(tree, "root_node", None)
+    root = getattr(block.unescaped_sdbl_tree, "root_node", None)
     if root is None:
         return []
 
@@ -343,12 +279,12 @@ def _bsl269_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
     source_ranges_by_start = _sdbl_like_expression_source_ranges_by_start(block)
     diags: list[Any] = []
     for node in _sdbl_like_expression_nodes_from_root(root):
-        start_line, start_character = _unescaped_lsp_position(
-            block, byte_maps, node.start_point[0], _sdbl_like_expression_start_utf8_col(node)
+        start_line, start_character = block.unescaped_lsp_position(
+            node.start_point[0], _sdbl_like_expression_start_utf8_col(node)
         )
         end_line, end_character = source_ranges_by_start.get(
             (start_line, start_character),
-            _unescaped_lsp_position(block, byte_maps, node.end_point[0], node.end_point[1]),
+            block.unescaped_lsp_position(node.end_point[0], node.end_point[1]),
         )
         if (end_line, end_character) <= (start_line, start_character):
             continue
@@ -409,8 +345,7 @@ def _bsl201_like_expression_is_invalid(node: Any) -> bool:
 
 
 def _bsl201_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
-    tree, byte_maps = _parse_unescaped_sdbl_query_text(block)
-    root = getattr(tree, "root_node", None)
+    root = getattr(block.unescaped_sdbl_tree, "root_node", None)
     if root is None:
         return []
 
@@ -420,12 +355,12 @@ def _bsl201_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
     for node in _sdbl_like_expression_nodes_from_root(root):
         if not _bsl201_like_expression_is_invalid(node):
             continue
-        start_line, start_character = _unescaped_lsp_position(
-            block, byte_maps, node.start_point[0], _sdbl_like_expression_start_utf8_col(node)
+        start_line, start_character = block.unescaped_lsp_position(
+            node.start_point[0], _sdbl_like_expression_start_utf8_col(node)
         )
         end_line, end_character = source_ranges_by_start.get(
             (start_line, start_character),
-            _unescaped_lsp_position(block, byte_maps, node.end_point[0], node.end_point[1]),
+            block.unescaped_lsp_position(node.end_point[0], node.end_point[1]),
         )
         if (end_line, end_character) <= (start_line, start_character):
             continue
@@ -495,8 +430,7 @@ def _sdbl_nested_query_source_range_node(node: Any) -> Any:
 
 
 def _bsl206_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
-    tree, byte_maps = _parse_unescaped_sdbl_query_text(block)
-    root = getattr(tree, "root_node", None)
+    root = getattr(block.unescaped_sdbl_tree, "root_node", None)
     if root is None:
         return []
 
@@ -504,11 +438,11 @@ def _bsl206_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
     diags: list[Any] = []
     for node in _sdbl_bsl206_nested_query_source_nodes(root):
         range_node = _sdbl_nested_query_source_range_node(node)
-        start_line, start_character = _unescaped_lsp_position(
-            block, byte_maps, range_node.start_point[0], range_node.start_point[1]
+        start_line, start_character = block.unescaped_lsp_position(
+            range_node.start_point[0], range_node.start_point[1]
         )
-        end_line, end_character = _unescaped_lsp_position(
-            block, byte_maps, range_node.end_point[0], range_node.end_point[1]
+        end_line, end_character = block.unescaped_lsp_position(
+            range_node.end_point[0], range_node.end_point[1]
         )
         if (end_line, end_character) <= (start_line, start_character):
             continue
@@ -590,8 +524,7 @@ def _sdbl_virtual_table_call_end_point(block: Any, node: Any) -> tuple[int, int]
 
 
 def _bsl207_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
-    tree, byte_maps = _parse_unescaped_sdbl_query_text(block)
-    root = getattr(tree, "root_node", None)
+    root = getattr(block.unescaped_sdbl_tree, "root_node", None)
     if root is None:
         return []
 
@@ -603,12 +536,10 @@ def _bsl207_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
             if recover_call_range
             else node.end_point
         )
-        start_line, start_character = _unescaped_lsp_position(
-            block, byte_maps, node.start_point[0], node.start_point[1]
+        start_line, start_character = block.unescaped_lsp_position(
+            node.start_point[0], node.start_point[1]
         )
-        end_line, end_character = _unescaped_lsp_position(
-            block, byte_maps, end_point[0], end_point[1]
-        )
+        end_line, end_character = block.unescaped_lsp_position(end_point[0], end_point[1])
         if (end_line, end_character) <= (start_line, start_character):
             continue
         diags.append(
@@ -680,20 +611,17 @@ def _sdbl_bsl209_or_token_nodes(root: Any) -> list[Any]:
 
 
 def _bsl209_diags_from_sdbl_tree(path: str, block: Any) -> list[Any]:
-    tree, byte_maps = _parse_unescaped_sdbl_query_text(block)
-    root = getattr(tree, "root_node", None)
+    root = getattr(block.unescaped_sdbl_tree, "root_node", None)
     if root is None:
         return []
 
     _diag = _diag_module()
     diags: list[Any] = []
     for node in _sdbl_bsl209_or_token_nodes(root):
-        start_line, start_character = _unescaped_lsp_position(
-            block, byte_maps, node.start_point[0], node.start_point[1]
+        start_line, start_character = block.unescaped_lsp_position(
+            node.start_point[0], node.start_point[1]
         )
-        end_line, end_character = _unescaped_lsp_position(
-            block, byte_maps, node.end_point[0], node.end_point[1]
-        )
+        end_line, end_character = block.unescaped_lsp_position(node.end_point[0], node.end_point[1])
         if (end_line, end_character) <= (start_line, start_character):
             continue
         diags.append(

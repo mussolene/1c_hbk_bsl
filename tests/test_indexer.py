@@ -1030,8 +1030,22 @@ class TestIncrementalIndexer:
 
         assert "error" not in result
         assert result["symbols"] == 1
+        assert result["changed"] is True
         symbols = symbol_index.get_file_symbols(str(path))
         assert [symbol["name"] for symbol in symbols] == ["ИзПамяти"]
+
+        edited = build_document_snapshot(
+            path=str(path),
+            content=content.replace("КонецПроцедуры", "\t// Комментарий\nКонецПроцедуры"),
+        )
+        assert indexer.index_snapshot(str(path), edited)["changed"] is True
+
+        same_rows = build_document_snapshot(
+            path=str(path), content=edited.content.replace("Комментарий", "Пояснение")
+        )
+        updated = symbol_index.get_file_symbols(str(path))
+        assert indexer.index_snapshot(str(path), same_rows)["changed"] is False
+        assert symbol_index.get_file_symbols(str(path)) == updated
 
 
 # ---------------------------------------------------------------------------

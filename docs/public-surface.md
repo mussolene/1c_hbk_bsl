@@ -32,17 +32,34 @@ pip install onec-hbk-bsl
 | Показать правила | `onec-hbk-bsl rules` |
 | Создать конфигурацию | `onec-hbk-bsl init` |
 | Запустить Language Server | `onec-hbk-bsl lsp` |
-| Запустить локальный MCP-сервер | `onec-hbk-bsl mcp` |
+| Запустить локальный MCP-сервер | `onec-hbk-bsl mcp --stdio --workspace /path/to/project` |
 | Управлять индексом | `onec-hbk-bsl index --status` |
 
 Используйте `onec-hbk-bsl <команда> --help` для полного списка параметров.
 
-При первом открытии существующего SQLite-индекса HBK переносит пути исходных
-файлов в единую таблицу и уплотняет базу. Символы, вызовы и метаданные
-сохраняются. Длительность первого запуска и временный расход диска зависят
-от размера индекса.
+При первом открытии индекса со старой схемой HBK автоматически переносит пути
+файлов в единую таблицу и уплотняет базу. Символы, вызовы и метаданные сохраняются.
+Уплотнение временно требует дополнительного места на диске.
+
+`onec-hbk-bsl index . --status`, MCP `bsl_status` и команда редактора
+[Show Index Status](extension.md) показывают корень, файл конфигурации, источники
+активных переопределений, режим, размер и лимит индекса. Статус не создаёт базу
+и не запускает миграцию. Состояние `disabled` означает, что постоянная
+индексация отключена, `not_built` означает, что база ещё не построена,
+`indexing` означает, что индексация запущена или ожидает выполнения.
+Состояния `ready` и `unavailable` обозначают готовую базу и базу, которую
+сейчас нельзя прочитать соответственно.
+`--compact` выполняет контрольную точку WAL и `VACUUM`. Перед `--clean`
+остановите LSP и MCP. Для навигации по символам без индекса вызовов можно задать
+`index-mode = "symbols"` в TOML. По умолчанию используется `full`.
 
 ## Конфигурация проекта
+
+CLI, LSP и MCP используют общий загрузчик. Храните `select`, `ignore`,
+`exclude` и настройки индекса в `onec-hbk-bsl.toml`. Для разовой проверки
+задайте параметры команды CLI или вызова MCP. Для поддерживаемых ключей
+явные параметры имеют высший приоритет. За ними идут окружение, файл проекта
+и встроенные значения.
 
 Файл `.bsl-language-server.json` также читается общим загрузчиком CLI, LSP и MCP.
 Поиск идет от файла или каталога вверх. Используется ближайший каталог с
@@ -128,9 +145,13 @@ references, rename, hover, completion, signature help, folding, code actions,
 inlay hints и semantic tokens. Обычно его запускает
 [расширение VS Code / Cursor](extension.md).
 
-Локальный MCP-сервер открывает агентам диагностику, навигацию и безопасный
-план переименования в пределах указанного workspace. Запускайте его только для
-доверенных локальных клиентов.
+MCP предоставляет агентам диагностику, навигацию и план переименования в
+рабочей области. Для локального клиента укажите команду `onec-hbk-bsl` и
+аргументы `mcp --stdio --workspace /path/to/project`. Это работает без
+переменных окружения. Явный `--workspace` имеет приоритет над `WORKSPACE_ROOT`.
+Первый рабочий запрос запускает автоматическую индексацию. Вызов `bsl_status`
+сам по себе её не запускает. Без `--stdio` CLI слушает HTTP на всех интерфейсах.
+Используйте HTTP только в доверенной среде.
 
 `bsl_status` показывает выполняющиеся и ожидающие операции индексации этого
 MCP-сервера. Тяжёлые операции выполняются по одной, с отдельной очередью для
@@ -196,18 +217,30 @@ published in [GitHub Releases](https://github.com/mussolene/1c_hbk_bsl/releases)
 | List rules | `onec-hbk-bsl rules` |
 | Create a configuration | `onec-hbk-bsl init` |
 | Start the Language Server | `onec-hbk-bsl lsp` |
-| Start the local MCP server | `onec-hbk-bsl mcp` |
+| Start the local MCP server | `onec-hbk-bsl mcp --stdio --workspace /path/to/project` |
 | Inspect the index | `onec-hbk-bsl index --status` |
 
 Run `onec-hbk-bsl <command> --help` for the complete option list.
 
-When HBK first opens an existing SQLite index, it moves source paths into one
-table and compacts the database. Symbols, calls, and metadata are preserved.
-First startup time and temporary disk use depend on the index size.
+When HBK first opens an index with the old schema, it automatically moves
+source paths into one table and compacts the database. Symbols, calls, and
+metadata are preserved. Compaction temporarily requires extra disk space.
+
+`onec-hbk-bsl index . --status`, MCP `bsl_status`, and the editor's
+[Show Index Status](extension.md) report the workspace root, configuration
+file, active override sources, index mode, disk usage, and budget. Status
+does not create or migrate the database. The states are `disabled` (indexing
+is off), `not_built`, `indexing` (running or queued), `ready`, and
+`unavailable` (cannot read the database right now).
+`--compact` runs a WAL checkpoint and `VACUUM`. Stop LSP and MCP before running
+`--clean`. Set `index-mode = "symbols"` in TOML if you need symbol navigation
+without the call index. The default is `full`.
 
 ## Project configuration
 
-Create `onec-hbk-bsl.toml` in the project root:
+Create `onec-hbk-bsl.toml` in the project root. CLI, LSP, and MCP share the
+same loader. For supported keys, explicit arguments take precedence, followed
+by environment variables, project settings, and built-in defaults.
 
 ```toml
 select = ["BSL012", "BSL236"]
@@ -241,8 +274,13 @@ rename, hover, completion, signature help, folding, code actions, inlay hints,
 and semantic tokens. It is normally started by the
 [VS Code / Cursor extension](extension.md).
 
-The local MCP server exposes diagnostics, navigation, and safe rename plans to
-agents within the configured workspace. Use it only with trusted local clients.
+MCP provides diagnostics, navigation, and rename previews within the workspace.
+For a local client, set the command to `onec-hbk-bsl` and pass
+`mcp --stdio --workspace /path/to/project`. This requires no environment
+variables. An explicit `--workspace` takes precedence over `WORKSPACE_ROOT`.
+The first workspace operation starts automatic indexing. `bsl_status` alone
+does not start it. Without `--stdio`, the CLI listens for HTTP on all interfaces.
+Use HTTP only in a trusted environment.
 
 `bsl_status` reports running and queued indexing operations on this MCP server.
 Expensive operations run one at a time, with a separate queue for short requests.

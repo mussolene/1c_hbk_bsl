@@ -94,53 +94,7 @@ def _run_lsp(log_level: str = "warning") -> None:
     start_lsp_server()
 
 
-def _autoindex_if_empty(workspace: str, db_path: str) -> None:
-    """Spawn background indexing if the index has no symbols yet."""
-    import threading
-
-    if os.environ.get("BSL_INDEX_MODE", "").strip().lower() == "off":
-        logging.getLogger(__name__).info("MCP workspace auto-index disabled")
-        return
-
-    from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
-
-    idx = SymbolIndex(db_path=db_path)
-    stats = idx.get_stats()
-    if stats["symbol_count"] > 0:
-        logging.getLogger(__name__).info(
-            "Index ready: %d symbols in %d files", stats["symbol_count"], stats["file_count"]
-        )
-        return
-
-    logging.getLogger(__name__).info(
-        "Index is empty — starting background indexing of %s", workspace
-    )
-
-    def _index() -> None:
-        from onec_hbk_bsl.indexer.incremental import IncrementalIndexer
-
-        IncrementalIndexer(db_path=db_path).index_workspace(workspace)
-        s = SymbolIndex(db_path=db_path).get_stats()
-        logging.getLogger(__name__).info(
-            "Background indexing complete: %d symbols in %d files",
-            s["symbol_count"],
-            s["file_count"],
-        )
-
-    threading.Thread(target=_index, daemon=True, name="bsl-autoindex").start()
-
-
 def _run_mcp(port: int, stdio: bool, workspace: str) -> None:
-    from onec_hbk_bsl.cli.config import load_config, resolve_config
-    from onec_hbk_bsl.indexer.db_path import resolve_index_db_path
-
-    index_mode = resolve_config(load_config(workspace)).index_mode
-    os.environ["BSL_INDEX_MODE"] = index_mode
-    db_path = ":memory:" if index_mode == "off" else resolve_index_db_path(workspace)
-    # Set env vars BEFORE importing mcp_bridge/server so module-level globals pick them up
-    os.environ.setdefault("INDEX_DB_PATH", db_path)
-    os.environ.setdefault("WORKSPACE_ROOT", workspace)
-
     try:
         from onec_hbk_bsl.mcp_bridge.server import create_mcp_app
     except ModuleNotFoundError as exc:
@@ -154,14 +108,12 @@ def _run_mcp(port: int, stdio: bool, workspace: str) -> None:
             raise SystemExit(2) from None
         raise
 
-    _autoindex_if_empty(workspace, db_path)
-
     if stdio:
-        app = create_mcp_app()
+        app = create_mcp_app(workspace=workspace)
         logging.getLogger(__name__).info("Starting BSL MCP server on stdio")
         app.run(transport="stdio")
     else:
-        app = create_mcp_app(host="0.0.0.0", port=port)
+        app = create_mcp_app(host="0.0.0.0", port=port, workspace=workspace)
         logging.getLogger(__name__).info("Starting BSL MCP server on port %d", port)
         app.run(transport="streamable-http")
 
@@ -389,9 +341,14 @@ def _run_index(
     resolved = resolve_config(load_config(workspace), **explicit)
     mode = resolved.index_mode
     max_bytes = resolved.index_max_bytes
+    db_path = resolve_index_db_path(workspace)
+    if status:
+        result = SymbolIndex.read_status(workspace, resolved, db_path)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+
     os.environ["BSL_INDEX_MODE"] = mode
     os.environ["BSL_INDEX_MAX_BYTES"] = str(max_bytes)
-    db_path = resolve_index_db_path(workspace)
 
     if clean:
         with index_storage_lock(db_path) as acquired:
@@ -405,10 +362,6 @@ def _run_index(
         return 0
 
     index = SymbolIndex(db_path=db_path, max_size_bytes=max_bytes)
-    if status:
-        print(json.dumps({"db_path": db_path, **index.get_stats()}, ensure_ascii=False))
-        index.close()
-        return 0
     if compact:
         index.wait_for_background_migration()
         with index_storage_lock(db_path) as acquired:

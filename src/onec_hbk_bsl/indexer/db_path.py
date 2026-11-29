@@ -59,7 +59,6 @@ def resolve_index_db_path(workspace: str) -> str:
     # 3. XDG / user-cache fallback
     h = hashlib.sha1(str(p).encode()).hexdigest()[:12]  # noqa: S324
     cache_dir = Path.home() / ".cache" / "onec-hbk-bsl" / h
-    cache_dir.mkdir(parents=True, exist_ok=True)
     return str(_index_db_file_in_dir(cache_dir))
 
 

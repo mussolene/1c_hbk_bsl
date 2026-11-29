@@ -32,6 +32,7 @@ import re as _re
 import threading
 import urllib.parse
 import urllib.request
+from concurrent.futures import CancelledError, Future
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -176,6 +177,7 @@ from onec_hbk_bsl.analysis.formatter import (
 from onec_hbk_bsl.analysis.lsp_positions import utf16_len
 from onec_hbk_bsl.analysis.platform_api import PlatformApi, get_platform_api
 from onec_hbk_bsl.analysis.rename_plan import RenameRefused, build_rename_plan
+from onec_hbk_bsl.analysis.semantic_facts import UnusedVariableScopeCache
 from onec_hbk_bsl.analysis.type_inference import RETURN_TYPE_MAP as _TYPE_RETURN_MAP
 from onec_hbk_bsl.analysis.type_inference import BslTypeEngine
 from onec_hbk_bsl.cli.config import ResolvedConfig, load_config, resolve_config
@@ -378,8 +380,10 @@ class BslLanguageServer(LanguageServer):
         # tree_sitter.Parser is not thread-safe — one BslParser per thread.
         self._parser_tls = threading.local()
         self._parsed_doc_cache_lock = threading.RLock()
+        self._unused_variable_scope_cache = UnusedVariableScopeCache()
         self._parsed_doc_cache: dict[str, Any] = {}
         self._parsed_doc_cache_versions: dict[str, int] = {}
+        self._parsed_doc_inflight: dict[tuple[str, int, str], Future[_LspDocumentContext]] = {}
         # Single-flight guard for workspace reindex.
         self._reindex_lock = threading.Lock()
         self._reindex_running = False
@@ -545,6 +549,7 @@ class BslLanguageServer(LanguageServer):
             self._reindex_pending = False
         self._stop_all_workspace_watchers()
         self.doc_state.close()
+        self._unused_variable_scope_cache.close()
         with self._parsed_doc_cache_lock:
             self._parsed_doc_cache.clear()
             self._parsed_doc_cache_versions.clear()
@@ -824,31 +829,19 @@ def _refresh_open_document_diagnostics(ls: BslLanguageServer) -> None:
 def _status_payload(ls: BslLanguageServer) -> dict[str, Any]:
     """Return status-bar payload with counts, size, and reindex state."""
     context = ls.workspace_run_context()
-    stats = context.symbol_index.get_stats()
     workspace_roots = [entry.workspace_id.root for entry in ls.workspace_entries()]
     with ls._reindex_lock:
         reindex_running = ls._reindex_running
         reindex_pending = ls._reindex_pending
-    indexing = reindex_running or reindex_pending
+    status = SymbolIndex.read_status(
+        ls._primary_workspace_id.root,
+        ls.resolved_config,
+        context.symbol_index.db_path,
+        running=reindex_running,
+        pending=reindex_pending,
+    )
     return {
-        "index_mode": ls.index_mode,
-        "ready": stats.get("symbol_count", 0) > 0,
-        "indexing": indexing,
-        "reindex_running": reindex_running,
-        "reindex_pending": reindex_pending,
-        "symbol_count": stats.get("symbol_count", 0),
-        "file_count": stats.get("file_count", 0),
-        "call_count": stats.get("call_count", 0),
-        "meta_object_count": stats.get("meta_object_count", 0),
-        "index_size_bytes": stats.get("index_size_bytes", 0),
-        "db_size_bytes": stats.get("db_size_bytes", 0),
-        "wal_size_bytes": stats.get("wal_size_bytes", 0),
-        "shm_size_bytes": stats.get("shm_size_bytes", 0),
-        "max_size_bytes": stats.get("max_size_bytes", 0),
-        "over_size_limit": stats.get("over_size_limit", False),
-        "last_commit": stats.get("last_commit"),
-        "indexed_at": stats.get("indexed_at"),
-        "workspace_root": stats.get("workspace_root"),
+        **status,
         "workspace_roots": workspace_roots,
         "workspace_count": len(workspace_roots),
         "index_revision": context.revisions.index,
@@ -989,6 +982,7 @@ def on_did_open(ls: BslLanguageServer, params: DidOpenTextDocumentParams) -> Non
 _DIAG_DEBOUNCE_SECS = 0.6  # fallback default; adaptive debounce used when timing is known
 _DIAG_DEBOUNCE_MIN = 0.3
 _DIAG_DEBOUNCE_MAX = 3.0
+_PULL_EDIT_DEBOUNCE_SECS = 0.15
 _SYNC_LOCAL_SCOPE_PARSE_MAX_BYTES = 1_000_000
 _ASYNC_PULL_DIAGNOSTICS_MIN_BYTES = 1_000_000
 _BACKGROUND_LOCAL_SCOPE_PARSE_MAX_BYTES = 4_000_000
@@ -1020,7 +1014,9 @@ def _adaptive_debounce(ls: BslLanguageServer, uri: str) -> float:
 
 @server.feature(TEXT_DOCUMENT_DID_CHANGE)
 def on_did_change(ls: BslLanguageServer, params: DidChangeTextDocumentParams) -> None:
-    """Update cached content; debounced push diagnostics only without pull-diagnostic support."""
+    """Update cached content and schedule diagnostics for the latest edit."""
+    if not params.content_changes:
+        return
     uri = params.text_document.uri
     for change in params.content_changes:
         ls.doc_state.set_doc(uri, change.text)
@@ -1030,13 +1026,20 @@ def on_did_change(ls: BslLanguageServer, params: DidChangeTextDocumentParams) ->
         old_timer.cancel()
     logger.debug("LSP: changed %s", uri)
 
-    if not _diagnostics_enabled() or ls.client_pull_diagnostics:
+    if not _diagnostics_enabled():
+        return
+    pull = ls.client_pull_diagnostics
+    if pull and not ls.client_diagnostic_refresh:
         return
 
     path = _uri_to_path(uri)
 
     def _run() -> None:
-        if ls.doc_state.pop_timer(uri, expected=timer) is timer:
+        if ls.doc_state.pop_timer(uri, expected=timer) is not timer:
+            return
+        if pull:
+            _maybe_start_async_pull_diagnostics(ls, uri, path, expected_generation=generation)
+        else:
             ls.doc_state.schedule_diagnostics(
                 uri,
                 lambda: _publish_diagnostics(ls, uri, path, expected_generation=generation),
@@ -1044,7 +1047,9 @@ def on_did_change(ls: BslLanguageServer, params: DidChangeTextDocumentParams) ->
             )
 
     _, generation = ls.doc_state.get_doc_snapshot(uri)
-    timer = threading.Timer(_adaptive_debounce(ls, uri), _run)
+    delay = _PULL_EDIT_DEBOUNCE_SECS if pull else _adaptive_debounce(ls, uri)
+    timer = threading.Timer(delay, _run)
+    timer.daemon = True
     ls.doc_state.set_timer(uri, timer)
     timer.start()
 
@@ -1055,19 +1060,18 @@ def on_did_save(ls: BslLanguageServer, params: DidSaveTextDocumentParams) -> Non
     uri = params.text_document.uri
     path = _uri_to_path(uri)
 
-    if params.text is not None:
+    saved_content, generation = ls.doc_state.get_doc_snapshot(uri)
+    if params.text is not None and params.text != saved_content:
         generation = ls.doc_state.set_doc(uri, params.text)
-        saved_content: str | None = params.text
-        _schedule_local_scope_cache(ls, uri, params.text)
-    else:
-        saved_content, generation = ls.doc_state.get_doc_snapshot(uri)
+        saved_content = params.text
+        _schedule_local_scope_cache(ls, uri, saved_content)
     content_hash = hash(saved_content) if saved_content is not None else hash((path, generation))
     old_timer = ls.doc_state.pop_timer(uri)
     if old_timer is not None:
         old_timer.cancel()
 
     if ls.client_pull_diagnostics and _diagnostics_enabled():
-        logger.debug("LSP: save %s handled by pull diagnostics; skip direct index_file", path)
+        _maybe_start_async_pull_diagnostics(ls, uri, path, expected_generation=generation)
         return
 
     # Re-index and run diagnostics in background
@@ -1199,7 +1203,11 @@ def _run_lsp_diagnostics(
                     path,
                     workspace_context=workspace_context,
                     content_override=content_for_hash,
+                    expected_generation=generation,
                 )
+            except CancelledError:
+                _finish_lsp_diagnostic_run(ls, uri, run, workspace_context)
+                return [], generation, cache_key, False
             except Exception as exc:
                 logger.exception("LSP: diagnostics failed for %s", path)
                 committed = _finish_lsp_diagnostic_run(
@@ -1228,6 +1236,7 @@ def _run_lsp_diagnostics(
                     uri,
                     content_for_hash,
                     source_path=path,
+                    expected_generation=generation,
                 )
                 if context_for_index is not None:
                     _schedule_snapshot_index(
@@ -1256,10 +1265,19 @@ def _build_lsp_diagnostics_inner(
     *,
     workspace_context: WorkspaceRunContext | None = None,
     content_override: str | None = None,
+    expected_generation: int | None = None,
 ) -> list[LspDiagnostic]:
     """Run the diagnostic engine and unused-symbol pass (may raise)."""
     import time as _time
 
+    def check_cancelled() -> None:
+        _, generation = ls.doc_state.get_doc_snapshot(uri)
+        if generation != expected_generation or ls._shutdown_event.is_set():
+            raise CancelledError
+
+    cancellation = check_cancelled if expected_generation is not None else None
+    if cancellation is not None:
+        cancellation()
     if workspace_context is None:
         workspace_context = ls.workspace_run_context_for_path(path)
     cached = content_override if content_override is not None else ls._doc_get(uri)
@@ -1274,30 +1292,17 @@ def _build_lsp_diagnostics_inner(
             _content_for_hash = None  # will use check_file below
 
     _t0 = _time.perf_counter()
-    if cached is not None:
-        context = _get_lsp_document_context(ls, uri, cached, source_path=path)
-        if context is not None:
-            issues = workspace_context.diagnostics_engine.check_snapshot(
-                context.snapshot,
-                symbol_index=workspace_context.symbol_index,
-            )
-        else:
-            issues = workspace_context.diagnostics_engine.check_content(
-                path,
-                cached,
-                symbol_index=workspace_context.symbol_index,
-            )
-    elif _content_for_hash is not None:
+    if _content_for_hash is not None:
         context = _get_lsp_document_context(
-            ls,
-            uri,
-            _content_for_hash,
-            source_path=path,
+            ls, uri, _content_for_hash, source_path=path, expected_generation=expected_generation
         )
+        if cancellation is not None:
+            cancellation()
         if context is not None:
             issues = workspace_context.diagnostics_engine.check_snapshot(
                 context.snapshot,
                 symbol_index=workspace_context.symbol_index,
+                check_cancelled=cancellation,
             )
         else:
             issues = workspace_context.diagnostics_engine.check_content(
@@ -1310,6 +1315,8 @@ def _build_lsp_diagnostics_inner(
             path,
             symbol_index=workspace_context.symbol_index,
         )
+    if cancellation is not None:
+        cancellation()
     # Record elapsed time for adaptive debounce (no lock needed — float write is atomic).
     ls.doc_state.set_last_diag_time(uri, _time.perf_counter() - _t0)
 
@@ -1423,9 +1430,10 @@ def _schedule_snapshot_index(
     def _run() -> None:
         def _index() -> None:
             result = workspace_context.indexer.index_snapshot(path, snapshot)
-            state.mark_index_changed(
-                expected_index=workspace_context.symbol_index,
-            )
+            if result.get("changed"):
+                state.mark_index_changed(
+                    expected_index=workspace_context.symbol_index,
+                )
             logger.debug("LSP: snapshot-indexed %s: %s", path, result)
 
         state.run_if_current(
@@ -1473,7 +1481,9 @@ def _publish_diagnostics(
     content, current_generation = ls.doc_state.get_doc_snapshot(uri)
     if content is None or current_generation != generation:
         return
-    document_context = _get_lsp_document_context(ls, uri, content, source_path=path)
+    document_context = _get_lsp_document_context(
+        ls, uri, content, source_path=path, expected_generation=generation
+    )
     if document_context is not None:
         _schedule_snapshot_index(
             ls,
@@ -1501,21 +1511,23 @@ def _maybe_start_async_pull_diagnostics(
     ls: BslLanguageServer,
     uri: str,
     path: str,
+    *,
+    expected_generation: int | None = None,
 ) -> list[LspDiagnostic] | None:
-    """Start expensive pull diagnostics in background for very large documents.
-
-    VS Code supports ``workspace/diagnostic/refresh``; using it keeps the editor
-    responsive on first open while preserving full diagnostics once the worker
-    completes.
-    """
+    """Debounced edits and expensive pull requests share one background analysis."""
     if not (ls.client_pull_diagnostics and ls.client_diagnostic_refresh):
         return None
     content, generation = ls.doc_state.get_doc_snapshot(uri)
+    if expected_generation is not None and (generation != expected_generation or content is None):
+        return None
     if content is None:
         content = _content_for_lsp_diagnostics(ls, uri, path)
     if content is None:
         return None
-    if len(content.encode("utf-8", errors="ignore")) < _ASYNC_PULL_DIAGNOSTICS_MIN_BYTES:
+    if (
+        expected_generation is None
+        and len(content.encode("utf-8", errors="ignore")) < _ASYNC_PULL_DIAGNOSTICS_MIN_BYTES
+    ):
         return None
 
     content_hash = hash(content)
@@ -1526,6 +1538,8 @@ def _maybe_start_async_pull_diagnostics(
         return cached[1]
 
     def _run() -> None:
+        workspace_context = ls.workspace_run_context_for_path(path)
+        cache_key = DiagnosticCacheKey(content_hash, workspace_context.revisions)
         action, run = ls.doc_state.begin_diag_run(uri, cache_key, generation)
         if action != "run" or run is None:
             return
@@ -1536,7 +1550,11 @@ def _maybe_start_async_pull_diagnostics(
                 path,
                 workspace_context=workspace_context,
                 content_override=content,
+                expected_generation=generation,
             )
+        except CancelledError:
+            _finish_lsp_diagnostic_run(ls, uri, run, workspace_context)
+            return
         except Exception as exc:
             logger.exception("LSP: async diagnostics failed for %s", path)
             _finish_lsp_diagnostic_run(
@@ -1577,6 +1595,7 @@ def _maybe_start_async_pull_diagnostics(
             uri,
             content,
             source_path=path,
+            expected_generation=generation,
         )
         if context_for_index is not None:
             _schedule_snapshot_index(
@@ -3441,12 +3460,14 @@ def _build_lsp_document_context(
     *,
     parser: BslParser | None = None,
     source_path: str | None = None,
+    unused_variable_scope_cache: UnusedVariableScopeCache | None = None,
 ) -> _LspDocumentContext:
     """Parse a document once and materialise reusable LSP semantic state."""
     snapshot = build_document_snapshot(
         path=source_path or uri,
         content=content,
         parser=parser or BslParser(),
+        unused_variable_scope_cache=unused_variable_scope_cache,
     )
     root = snapshot.root_node
     scopes: list[_LocalScopeProc] = []
@@ -3474,30 +3495,56 @@ def _get_lsp_document_context(
     *,
     allow_sync_build: bool = True,
     source_path: str | None = None,
+    expected_generation: int | None = None,
 ) -> _LspDocumentContext | None:
-    """Return cached or freshly built semantic context for an LSP document."""
+    """Build once per document version, without holding the cache lock during parsing."""
     with ls._parsed_doc_cache_lock:
+        if ls._shutdown_event.is_set():
+            return None
+        generation = None
+        if expected_generation is not None:
+            _, generation = ls.doc_state.get_doc_snapshot(uri)
+            if generation != expected_generation:
+                return None
         cached = ls._parsed_doc_cache.get(uri)
         if isinstance(cached, _LspDocumentContext) and cached.snapshot.content == content:
-            if source_path is not None:
-                cached.snapshot.path = source_path
             return cached
         if not allow_sync_build:
             return None
 
-    context = _build_lsp_document_context(
-        content,
-        uri,
-        parser=ls._thread_bsl_parser(),
-        source_path=source_path,
-    )
-    with ls._parsed_doc_cache_lock:
-        latest = ls._parsed_doc_cache.get(uri)
-        if isinstance(latest, _LspDocumentContext) and latest.snapshot.content == content:
-            return latest
-        if ls._doc_get(uri) == content:
-            ls._parsed_doc_cache[uri] = context
-            return context
+        if generation is None:
+            _, generation = ls.doc_state.get_doc_snapshot(uri)
+        key = (uri, generation, content)
+        flight = ls._parsed_doc_inflight.get(key)
+        owner = flight is None
+        if flight is None:
+            flight = Future()
+            ls._parsed_doc_inflight[key] = flight
+
+    if not owner:
+        return flight.result()
+
+    try:
+        context = _build_lsp_document_context(
+            content,
+            uri,
+            parser=ls._thread_bsl_parser(),
+            source_path=source_path or _uri_to_path(uri),
+            unused_variable_scope_cache=ls._unused_variable_scope_cache,
+        )
+        with ls._parsed_doc_cache_lock:
+            if not ls._shutdown_event.is_set() and ls.doc_state.get_doc_snapshot(uri) == (
+                content,
+                generation,
+            ):
+                ls._parsed_doc_cache[uri] = context
+            flight.set_result(context)
+    except BaseException as exc:
+        flight.set_exception(exc)
+        raise
+    finally:
+        with ls._parsed_doc_cache_lock:
+            ls._parsed_doc_inflight.pop(key, None)
     return context
 
 
@@ -3512,33 +3559,33 @@ def _schedule_local_scope_cache(ls: BslLanguageServer, uri: str, content: str) -
     """Build local scope data in the background for large documents only."""
     if ls._shutdown_event.is_set():
         return
-    _, generation = ls.doc_state.get_doc_snapshot(uri)
-    if _allow_sync_local_scope_parse(content):
-        _clear_local_scope_cache(ls, uri)
+    current_content, generation = ls.doc_state.get_doc_snapshot(uri)
+    if current_content != content:
         return
-    if len(content.encode("utf-8", errors="ignore")) > _BACKGROUND_LOCAL_SCOPE_PARSE_MAX_BYTES:
-        _clear_local_scope_cache(ls, uri)
-        return
-
+    background = (
+        not _allow_sync_local_scope_parse(content)
+        and len(content.encode("utf-8", errors="ignore")) <= _BACKGROUND_LOCAL_SCOPE_PARSE_MAX_BYTES
+    )
     with ls._parsed_doc_cache_lock:
+        if ls.doc_state.get_doc_snapshot(uri) != (content, generation):
+            return
+        cached = ls._parsed_doc_cache.get(uri)
+        if isinstance(cached, _LspDocumentContext) and cached.snapshot.content != content:
+            ls._parsed_doc_cache.pop(uri, None)
+        if not background:
+            ls._parsed_doc_cache_versions.pop(uri, None)
+            return
         version = ls._parsed_doc_cache_versions.get(uri, 0) + 1
         ls._parsed_doc_cache_versions[uri] = version
-        ls._parsed_doc_cache.pop(uri, None)
 
     def _worker() -> None:
         try:
-            cache = _build_lsp_document_context(content, uri)
+            cache = _get_lsp_document_context(ls, uri, content, expected_generation=generation)
         except Exception:
             logger.debug("LSP: parsed document cache build failed for %s", uri, exc_info=True)
             return
-        with ls._parsed_doc_cache_lock:
-            if ls._parsed_doc_cache_versions.get(uri) == version and ls.doc_state.get_doc_snapshot(
-                uri
-            ) == (content, generation):
-                ls._parsed_doc_cache[uri] = cache
-            else:
-                return
-        _compute_cached_code_lens_metrics(ls, uri, content, version)
+        if cache is not None:
+            _compute_cached_code_lens_metrics(ls, uri, content, version)
 
     ls.doc_state.schedule_diagnostics(uri, _worker, generation=generation, channel="local_scope")
 
@@ -4018,8 +4065,6 @@ def _resolve_lsp_format_options(
 # ---------------------------------------------------------------------------
 # Document Highlight (highlight all occurrences of symbol under cursor)
 # ---------------------------------------------------------------------------
-
-_IDENT_BOUNDARY_RE = __import__("re").compile(r"[А-ЯЁа-яёA-Za-z_]\w*", __import__("re").UNICODE)
 
 
 @server.feature(TEXT_DOCUMENT_DOCUMENT_HIGHLIGHT)

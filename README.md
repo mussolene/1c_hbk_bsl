@@ -66,17 +66,12 @@ pip install onec-hbk-bsl
 
 ## Конфигурация
 
-Основной файл проекта: `onec-hbk-bsl.toml`.
+Общие настройки анализа и индекса CLI, LSP и MCP читают из
+`onec-hbk-bsl.toml`. Достаточно перечислить значения, которые нужны проекту.
 
 ```toml
 ignore = ["BSL012"]
 exclude = ["vendor", "build", "*.gen.bsl"]
-format = "text"
-jobs = 0
-insert-spaces = false
-indent-size = 4
-index-mode = "full"      # off | symbols | full
-index-max-bytes = 0      # 0 = unlimited
 
 [per-file-ignores]
 "legacy/*.bsl" = ["BSL002", "BSL011"]
@@ -143,7 +138,9 @@ index-max-bytes = 0      # 0 = unlimited
 | Проверить состояние индекса | `onec-hbk-bsl index . --status` |
 | Пересобрать индекс | `onec-hbk-bsl index . --force` |
 
-Режимы индекса: `off`, `symbols` и `full`. Перед `--clean` остановите LSP и MCP.
+По умолчанию используется `full`. Режим `symbols` хранит символы без индекса
+вызовов, а `off` отключает постоянную индексацию. Перед `--clean` остановите
+LSP и MCP.
 
 ## Python и пакеты
 

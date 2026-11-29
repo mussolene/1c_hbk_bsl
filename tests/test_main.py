@@ -502,11 +502,18 @@ class TestMainIndexLifecycle:
     def test_status_and_clean(self, tmp_path: Path, monkeypatch, capsys) -> None:
         db = tmp_path / "index.sqlite"
         monkeypatch.setenv("INDEX_DB_PATH", str(db))
+        monkeypatch.setenv("BSL_INDEX_MODE", "full")
+        monkeypatch.setenv("BSL_INDEX_MAX_BYTES", "0")
 
         assert _run_index(str(tmp_path), force=False, status=True) == 0
-        assert '"index_size_bytes"' in capsys.readouterr().out
-        assert db.exists()
+        result = json.loads(capsys.readouterr().out)
+        assert result["index_state"] == "not_built"
+        assert result["index_size_bytes"] == 0
+        assert not list(tmp_path.iterdir())
 
+        assert _run_index(str(tmp_path), force=False) == 0
+        capsys.readouterr()
+        assert db.exists()
         (tmp_path / "index.sqlite.corrupt.1").write_bytes(b"old")
         assert _run_index(str(tmp_path), force=False, clean=True) == 0
         assert '"files_removed"' in capsys.readouterr().out

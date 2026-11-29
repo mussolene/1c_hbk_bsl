@@ -16,5 +16,5 @@ release verification.
 
 If `./.venv/bin/python` is missing or broken, stop and repair the project
 environment before running Python-based checks. This matters for correctness:
-the project `.venv` pins the `tree-sitter-bsl` build that exposes SDBL CST
-support used by query diagnostics.
+the project `.venv` uses the `tree-sitter-hbk` package, which provides the BSL
+and SDBL grammars used by diagnostics.

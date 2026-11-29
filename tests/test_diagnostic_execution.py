@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import pickle
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from functools import partial
 from types import SimpleNamespace
 
@@ -109,6 +109,23 @@ def test_process_safe_task_is_immutable_serializable_dto() -> None:
     assert restored.code == "BSL256:0"
     assert restored.process_safe is True
     assert restored.fn() == ["stable"]
+
+
+def test_cancellation_stops_before_the_next_rule() -> None:
+    calls = []
+
+    def cancelled() -> None:
+        if calls:
+            raise CancelledError
+
+    def rule(name: str) -> list[str]:
+        calls.append(name)
+        return [name]
+
+    tasks = [("first", partial(rule, "first")), ("second", partial(rule, "second"))]
+    with pytest.raises(CancelledError):
+        execute_diagnostic_rule_tasks(tasks, check_cancelled=cancelled)
+    assert calls == ["first"]
 
 
 def test_process_and_serial_paths_have_identical_signatures(monkeypatch) -> None:

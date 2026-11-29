@@ -23,10 +23,12 @@ class WorkspaceIndex:
     indexer: IncrementalIndexer | None = None
     users: int = 0
 
-    def get_indexer(self) -> IncrementalIndexer:
+    def get_indexer(self, workspace: str | None = None) -> IncrementalIndexer:
         # Index-writing tools share one worker.
         if self.indexer is None:
-            self.indexer = IncrementalIndexer(index=self.index)
+            self.indexer = IncrementalIndexer(index=self.index, quiet=True)
+        if workspace is not None:
+            self.indexer._apply_workspace_settings(workspace)
         return self.indexer
 
 

@@ -1065,6 +1065,44 @@ class TestPublishDiagnostics:
         assert not ls.doc_state.diag_result_cache and not ls.doc_state.diag_inflight
         ls.close()
 
+    @pytest.mark.parametrize(
+        ("index_result", "wrote"),
+        [
+            ({"symbols": 0, "calls": 0, "disabled": True}, False),
+            ({"symbols": 0, "calls": 0, "locked": True}, False),
+            ({"symbols": 0, "calls": 0, "error": "write failed"}, False),
+            ({"symbols": 1, "calls": 0, "changed": False}, False),
+            ({"symbols": 1, "calls": 0, "changed": True}, True),
+        ],
+    )
+    def test_snapshot_index_invalidates_diagnostics_only_after_write(
+        self, tmp_path, monkeypatch, index_result, wrote
+    ) -> None:
+        from onec_hbk_bsl.lsp import server as srv
+
+        monkeypatch.setenv("INDEX_DB_PATH", ":memory:")
+        ls = srv.BslLanguageServer()
+        try:
+            path = str(tmp_path / "module.bsl")
+            uri = (tmp_path / "module.bsl").as_uri()
+            content = "// test"
+            generation = ls.doc_state.set_doc(uri, content)
+            ls.doc_state.set_diag_cache(uri, "cached", [])
+            context = ls.workspace_run_context()
+            monkeypatch.setattr(context.indexer, "index_snapshot", lambda *_: index_result)
+            monkeypatch.setattr(
+                ls.doc_state, "schedule_diagnostics", lambda _uri, action, **_: action()
+            )
+
+            srv._schedule_snapshot_index(
+                ls, uri, path, generation, hash(content), object(), workspace_context=context
+            )
+
+            assert ls.workspace_run_context().revisions.index == context.revisions.index + wrote
+            assert (ls.doc_state.get_diag_cache(uri) is None) == wrote
+        finally:
+            ls.close()
+
     def test_close_during_async_work_discards_all_effects(
         self, tmp_path: Path, monkeypatch
     ) -> None:
@@ -1147,6 +1185,65 @@ class TestPublishDiagnostics:
         ls.close()
         assert not ls._parsed_doc_cache and not ls._parsed_doc_cache_versions
 
+    def test_diagnostics_and_background_scope_share_one_document_build(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from concurrent.futures import Future, ThreadPoolExecutor
+        from threading import Event
+
+        from onec_hbk_bsl.lsp import server as srv
+
+        monkeypatch.setenv("INDEX_DB_PATH", ":memory:")
+        monkeypatch.setattr(srv, "_SYNC_LOCAL_SCOPE_PARSE_MAX_BYTES", 1)
+        ls = srv.BslLanguageServer()
+        path = tmp_path / "Общий модуль.bsl"
+        uri = path.as_uri()
+        content = "Процедура Тест()\nКонецПроцедуры"
+        generation = ls.doc_state.set_doc(uri, content)
+        started, release, joined = Event(), Event(), Event()
+        builds = 0
+        original = srv._build_lsp_document_context
+
+        class ObservedFuture(Future):
+            def result(self, timeout=None):
+                joined.set()
+                return super().result(timeout)
+
+        def build(*args, **kwargs):
+            nonlocal builds
+            builds += 1
+            started.set()
+            assert release.wait(5)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(srv, "Future", ObservedFuture)
+        monkeypatch.setattr(srv, "_build_lsp_document_context", build)
+        try:
+            srv._schedule_local_scope_cache(ls, uri, content)
+            assert started.wait(5)
+            assert srv._get_lsp_document_context(ls, uri, content, allow_sync_build=False) is None
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                reader = executor.submit(
+                    srv._get_lsp_document_context, ls, uri, content, source_path=str(path)
+                )
+                try:
+                    assert joined.wait(5)
+                finally:
+                    release.set()
+                context = reader.result(5)
+            assert builds == 1
+            assert context is srv._get_lsp_document_context(ls, uri, content)
+            assert context.snapshot.path == str(path)
+            ls.doc_state.set_doc(uri, content + "\n")
+            assert (
+                srv._get_lsp_document_context(ls, uri, content, expected_generation=generation)
+                is None
+            )
+            assert builds == 1
+        finally:
+            release.set()
+            ls.close()
+
     def test_async_burst_runs_only_first_and_latest(self, tmp_path: Path, monkeypatch) -> None:
         import threading
         from unittest.mock import MagicMock
@@ -1219,6 +1316,7 @@ class TestPublishDiagnostics:
             *,
             workspace_context: object,
             content_override: str,
+            expected_generation: int,
         ) -> list:
             if content_override == old_content:
                 old_started.set()
@@ -1277,6 +1375,7 @@ class TestPublishDiagnostics:
             *,
             workspace_context: object,
             content_override: str,
+            expected_generation: int,
         ) -> list:
             nonlocal calls
             calls += 1
@@ -1859,6 +1958,54 @@ class TestHandlerFunctions:
         on_did_change(ls, params)
         assert ls._docs["file:///test.bsl"] == "new content"
 
+    @pytest.mark.parametrize("save_before_timer", [False, True])
+    def test_pull_diagnostics_are_started_for_the_latest_edit(
+        self, tmp_path, monkeypatch, inline_document_jobs, save_before_timer
+    ) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from onec_hbk_bsl.lsp import server as srv
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        ls.client_pull_diagnostics = ls.client_diagnostic_refresh = True
+        ls.workspace_diagnostic_refresh = MagicMock()
+        timers = []
+
+        def create_timer(delay, callback):
+            timer = MagicMock(callback=callback)
+            timers.append(timer)
+            assert delay == srv._PULL_EDIT_DEBOUNCE_SECS
+            return timer
+
+        monkeypatch.setattr(srv.threading, "Timer", create_timer)
+        check = MagicMock(wraps=ls.diagnostics_engine.check_snapshot)
+        monkeypatch.setattr(ls.diagnostics_engine, "check_snapshot", check)
+        uri = (tmp_path / "module.bsl").as_uri()
+        doc = SimpleNamespace(uri=uri)
+        try:
+            for text in ("// old", "// latest"):
+                srv.on_did_change(
+                    ls,
+                    SimpleNamespace(
+                        text_document=doc, content_changes=[SimpleNamespace(text=text)]
+                    ),
+                )
+            timers[0].cancel.assert_called_once()
+            timers[0].callback()
+            check.assert_not_called()
+            latest_generation = ls.doc_state.get_doc_snapshot(uri)[1]
+            if save_before_timer:
+                srv.on_did_save(ls, SimpleNamespace(text_document=doc, text="// latest"))
+                assert ls.doc_state.get_doc_snapshot(uri)[1] == latest_generation
+            timers[1].callback()
+            check.assert_called_once()
+            assert check.call_args.args[0].content == "// latest"
+            assert ls.doc_state.get_diag_cache(uri)[0].content_hash == hash("// latest")
+            ls.workspace_diagnostic_refresh.assert_called_once()
+        finally:
+            ls.close()
+
     def test_document_symbols_use_open_document_without_index(self, tmp_path, monkeypatch) -> None:
         from unittest.mock import MagicMock
 
@@ -1988,31 +2135,47 @@ class TestHandlerFunctions:
         ls.indexer.index_file.assert_called_once_with(str(bsl))
         ls.text_document_publish_diagnostics.assert_not_called()
 
+    @pytest.mark.parametrize("supports_refresh", [False, True])
     def test_pull_diagnostics_indexes_from_snapshot_once_without_index_file(
-        self, tmp_path, monkeypatch, inline_document_jobs
+        self, tmp_path, monkeypatch, inline_document_jobs, supports_refresh
     ) -> None:
         from unittest.mock import MagicMock
 
         from lsprotocol.types import DocumentDiagnosticParams, TextDocumentIdentifier
 
-        from onec_hbk_bsl.lsp.server import _path_to_uri, on_document_diagnostic
+        from onec_hbk_bsl.lsp import server as srv
 
+        monkeypatch.setattr(srv, "_ASYNC_PULL_DIAGNOSTICS_MIN_BYTES", 1)
         ls = self._make_server(tmp_path, monkeypatch)
         ls.client_pull_diagnostics = True
-        ls.indexer.index_file = MagicMock()  # type: ignore[method-assign]
-        ls.indexer.index_snapshot = MagicMock(return_value={"symbols": 1, "calls": 0})  # type: ignore[method-assign]
+        ls.client_diagnostic_refresh = supports_refresh
+        ls.workspace_diagnostic_refresh = MagicMock()
         bsl = tmp_path / "module.bsl"
-        content = "Процедура Тест()\nКонецПроцедуры\n"
+        content = "Процедура Тест()\n    ПервыйВызов();\nКонецПроцедуры\n"
         bsl.write_text(content, encoding="utf-8")
-        uri = _path_to_uri(str(bsl))
-        ls._docs[uri] = content
+        assert "error" not in ls.indexer.index_file(str(bsl))
+        ls.indexer.index_file = MagicMock()  # type: ignore[method-assign]
+        ls.indexer.index_snapshot = MagicMock(wraps=ls.indexer.index_snapshot)  # type: ignore[method-assign]
+        ls.diagnostics_engine.check_snapshot = MagicMock(wraps=ls.diagnostics_engine.check_snapshot)  # type: ignore[method-assign]
+        uri = srv._path_to_uri(str(bsl))
+        ls.doc_state.set_doc(uri, content.replace("();", "(); // Правка"))
+        initial_revision = ls.workspace_run_context().revisions.index
         params = DocumentDiagnosticParams(text_document=TextDocumentIdentifier(uri=uri))
 
-        on_document_diagnostic(ls, params)
-        on_document_diagnostic(ls, params)
+        srv.on_document_diagnostic(ls, params)
+        srv.on_document_diagnostic(ls, params)
 
         ls.indexer.index_file.assert_not_called()
         ls.indexer.index_snapshot.assert_called_once()
+        ls.diagnostics_engine.check_snapshot.assert_called_once()
+        assert ls.workspace_run_context().revisions.index == initial_revision
+
+        ls.doc_state.set_doc(uri, content.replace("ПервыйВызов", "ДругойВызов"))
+        srv.on_document_diagnostic(ls, params)
+        assert ls.workspace_run_context().revisions.index == initial_revision + 1
+        srv.on_document_diagnostic(ls, params)
+        assert ls.diagnostics_engine.check_snapshot.call_count == 3
+        assert ls.indexer.index_snapshot.call_count == 2
 
     def test_on_did_close_cleans_document_state_and_cancels_timer(
         self, tmp_path, monkeypatch
@@ -3814,6 +3977,22 @@ class TestStatusAndReindexContract:
         ls = BslLanguageServer()
         ls.text_document_publish_diagnostics = MagicMock()
         return ls
+
+    def test_status_does_not_recreate_missing_index(self, tmp_path, monkeypatch) -> None:
+        from pathlib import Path
+
+        from onec_hbk_bsl.lsp.server import on_bsl_status
+
+        ls = self._make_status_server(tmp_path, monkeypatch)
+        try:
+            db_path = Path(ls.symbol_index.db_path)
+            ls.symbol_index.close()
+            db_path.unlink()
+            before = set(tmp_path.iterdir())
+            assert on_bsl_status(ls, {})["index_state"] == "not_built"
+            assert set(tmp_path.iterdir()) == before
+        finally:
+            ls.close()
 
     def test_on_bsl_status_includes_size_and_reindex_state(self, tmp_path, monkeypatch) -> None:
         from onec_hbk_bsl.lsp.server import on_bsl_status

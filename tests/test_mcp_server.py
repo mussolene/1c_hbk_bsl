@@ -100,6 +100,8 @@ class TestCreateMcpApp:
         from starlette.testclient import TestClient
 
         server = _make_app(tmp_path)
+        file_path = _make_bsl(tmp_path, "demo.bsl", "Процедура Тест()\nКонецПроцедуры\n")
+        _call_tool(server, "bsl_index_file", file_path=file_path)
         with TestClient(server.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
             for _ in range(2):
                 headers = {"accept": "application/json, text/event-stream"}
@@ -157,7 +159,32 @@ class TestBslStatusTool:
     def test_status_returns_dict_with_expected_keys(self, tmp_path: Path) -> None:
         result = _call_tool(_make_app(tmp_path), "bsl_status")
         assert result["symbol_count"] == result["file_count"] == 0
+        assert result["index_state"] == "not_built"
         assert not result["ready"]
+        assert not list(tmp_path.iterdir())
+
+    def test_explicit_workspace_has_priority_and_status_leaves_both_projects_cold(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from onec_hbk_bsl.mcp_bridge import server
+
+        inherited = tmp_path / "inherited"
+        explicit = tmp_path / "explicit"
+        for root, mode in ((inherited, "off"), (explicit, "symbols")):
+            root.mkdir()
+            (root / ".git").mkdir()
+            (root / "onec-hbk-bsl.toml").write_text(f'index-mode = "{mode}"\n')
+        monkeypatch.setenv("WORKSPACE_ROOT", str(inherited))
+        monkeypatch.delenv("INDEX_DB_PATH")
+        monkeypatch.delenv("BSL_INDEX_MODE", raising=False)
+        _set_workspace_policy(server, inherited)
+        result = _call_tool(server.create_mcp_app(workspace=str(explicit)), "bsl_status")
+        assert result["workspace_root"] == str(explicit)
+        assert result["config_path"] == str(explicit / "onec-hbk-bsl.toml")
+        assert result["index_mode"] == "symbols"
+        assert result["index_state"] == "not_built"
+        assert not list(explicit.glob(".git/*"))
+        assert not list(inherited.glob(".git/*"))
 
     def test_status_includes_index_size_and_contract_fields(self, tmp_path: Path) -> None:
         f = _make_bsl(tmp_path, "demo.bsl", "Процедура Тест()\nКонецПроцедуры\n")

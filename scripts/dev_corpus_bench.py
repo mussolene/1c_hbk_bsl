@@ -392,11 +392,9 @@ class TraceDiagnosticTasks(AbstractContextManager["TraceDiagnosticTasks"]):
             process_safe=False,
         )
 
-    def _wrap_execute(
-        self, original: Callable[[list[Any]], list[Any]]
-    ) -> Callable[[list[Any]], list[Any]]:
-        def wrapped(tasks: list[Any]) -> list[Any]:
-            return original([self._wrap_task(task) for task in tasks])
+    def _wrap_execute(self, original: Callable[..., list[Any]]) -> Callable[..., list[Any]]:
+        def wrapped(tasks: list[Any], **kwargs: Any) -> list[Any]:
+            return original([self._wrap_task(task) for task in tasks], **kwargs)
 
         return wrapped
 
