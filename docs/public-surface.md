@@ -37,6 +37,11 @@ pip install onec-hbk-bsl
 
 Используйте `onec-hbk-bsl <команда> --help` для полного списка параметров.
 
+При первом открытии существующего SQLite-индекса HBK переносит пути исходных
+файлов в единую таблицу и уплотняет базу. Символы, вызовы и метаданные
+сохраняются. Длительность первого запуска и временный расход диска зависят
+от размера индекса.
+
 ## Конфигурация проекта
 
 Файл `.bsl-language-server.json` также читается общим загрузчиком CLI, LSP и MCP.
@@ -195,6 +200,10 @@ published in [GitHub Releases](https://github.com/mussolene/1c_hbk_bsl/releases)
 | Inspect the index | `onec-hbk-bsl index --status` |
 
 Run `onec-hbk-bsl <command> --help` for the complete option list.
+
+When HBK first opens an existing SQLite index, it moves source paths into one
+table and compacts the database. Symbols, calls, and metadata are preserved.
+First startup time and temporary disk use depend on the index size.
 
 ## Project configuration
 

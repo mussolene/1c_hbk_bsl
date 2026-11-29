@@ -13,7 +13,11 @@ Covers:
 from __future__ import annotations
 
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import pytest
 
 from onec_hbk_bsl.indexer.metadata_parser import (
     MetaMember,
@@ -21,7 +25,7 @@ from onec_hbk_bsl.indexer.metadata_parser import (
     build_metadata_configuration_snapshot,
     crawl_config,
 )
-from onec_hbk_bsl.indexer.symbol_index import INDEX_POLICY_VERSION, SymbolIndex
+from onec_hbk_bsl.indexer.symbol_index import INDEX_POLICY_VERSION, STATE_TABLES_SQL, SymbolIndex
 
 # ---------------------------------------------------------------------------
 # Sample data
@@ -344,6 +348,158 @@ class TestFindCallers:
 
 
 class TestSchemaMigration:
+    @staticmethod
+    def _create_legacy_index(db: Path) -> None:
+        with sqlite3.connect(db) as conn:
+            conn.executescript("""
+                CREATE TABLE symbols (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                    file_path TEXT NOT NULL, line INTEGER NOT NULL, character INTEGER,
+                    end_line INTEGER, end_character INTEGER, kind TEXT, is_export INTEGER,
+                    container TEXT, signature TEXT, doc_comment TEXT, indexed_at REAL
+                );
+                CREATE TABLE calls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, caller_file TEXT NOT NULL,
+                    caller_line INTEGER NOT NULL, caller_name TEXT, callee_name TEXT NOT NULL,
+                    callee_args_count INTEGER
+                );
+                CREATE TABLE git_state (
+                    id INTEGER PRIMARY KEY, commit_hash TEXT, indexed_at REAL, workspace_root TEXT
+                );
+                CREATE VIRTUAL TABLE symbols_fts USING fts5(
+                    name, file_path UNINDEXED, signature UNINDEXED,
+                    content='symbols', content_rowid='id'
+                );
+                INSERT INTO symbols VALUES (
+                    17, 'Заказ', '/workspace/ОбщийМодуль.bsl', 4, 10, 6, 0, 'procedure',
+                    1, NULL, 'Заказ()', 'Сохраняем описание', 1.0
+                );
+                INSERT INTO calls VALUES (29, '/workspace/Вызов.bsl', 8, 'Главная', 'ЗАКАЗ', 0);
+                INSERT INTO git_state VALUES (1, 'abc123', 1.0, '/workspace');
+                INSERT INTO symbols_fts(symbols_fts) VALUES ('rebuild');
+                """)
+            conn.executescript(STATE_TABLES_SQL)
+            conn.execute("INSERT INTO metadata_state VALUES (1, '/workspace', 'digest', 2, 3, 1)")
+
+    def test_first_open_migrates_old_paths_and_rebuilds_fts(self, tmp_path: Path) -> None:
+        db = tmp_path / "legacy.sqlite"
+        self._create_legacy_index(db)
+
+        for _ in range(2):
+            idx = SymbolIndex(str(db))
+            try:
+                symbol = idx.find_symbol("ЗАКАЗ")[0]
+                assert symbol["id"] == 17
+                assert symbol["file_path"] == "/workspace/ОбщийМодуль.bsl"
+                assert symbol["doc_comment"] == "Сохраняем описание"
+                assert "file_id" not in symbol
+                assert idx.find_symbol("Зак", fuzzy=True) == [symbol]
+                assert idx.get_module_exports("ОбщийМодуль") == [symbol]
+                assert idx.find_callers("заказ")[0]["caller_file"] == "/workspace/Вызов.bsl"
+                assert idx.find_callers("заказ", scope_file=symbol["file_path"]) == []
+                assert idx.get_last_commit() == "abc123"
+                assert idx.get_last_index_policy_version() == 1
+                assert idx.get_metadata_state("/workspace")["fingerprint"] == "digest"
+                assert idx.get_indexed_files() == {symbol["file_path"], "/workspace/Вызов.bsl"}
+                conn = idx._conn()
+                assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+                assert conn.execute("SELECT id FROM calls").fetchone()[0] == 29
+                assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+                for table in ("symbols", "calls"):
+                    assert "file_id" in {
+                        row[1] for row in conn.execute(f"PRAGMA table_info({table})")
+                    }
+            finally:
+                idx.close()
+
+    def test_failed_file_id_migration_rolls_back_and_retries(self, tmp_path: Path) -> None:
+        db = tmp_path / "legacy.sqlite"
+        self._create_legacy_index(db)
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE old_calls (id INTEGER)")
+
+        with pytest.raises(RuntimeError, match="Could not migrate SQLite index"):
+            SymbolIndex(str(db))
+
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+            assert conn.execute("SELECT file_path FROM symbols").fetchone() == (
+                "/workspace/ОбщийМодуль.bsl",
+            )
+            assert conn.execute(
+                "SELECT rowid FROM symbols_fts WHERE symbols_fts MATCH 'Зак*'"
+            ).fetchall() == [(17,)]
+            conn.execute("DROP TABLE old_calls")
+
+        idx = SymbolIndex(str(db))
+        try:
+            assert idx.find_symbol("Заказ")[0]["id"] == 17
+        finally:
+            idx.close()
+
+    def test_migration_retries_compaction_after_schema_commit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        db = tmp_path / "legacy.sqlite"
+        self._create_legacy_index(db)
+
+        def fail_to_compact(_index: SymbolIndex) -> None:
+            raise sqlite3.OperationalError("disk is full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(SymbolIndex, "compact", fail_to_compact)
+            with pytest.raises(RuntimeError, match="disk is full"):
+                SymbolIndex(str(db))
+
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+            assert conn.execute("SELECT id FROM symbols WHERE file_id IS NOT NULL").fetchone() == (
+                17,
+            )
+
+        idx = SymbolIndex(str(db))
+        try:
+            assert idx.find_symbol("Заказ")[0]["id"] == 17
+            assert idx._conn().execute("PRAGMA user_version").fetchone()[0] == 1
+        finally:
+            idx.close()
+
+    def test_concurrent_openers_share_one_file_id_migration(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        db = tmp_path / "legacy.sqlite"
+        self._create_legacy_index(db)
+        migrate = SymbolIndex._migrate_file_ids
+        migration_started = threading.Event()
+        release_migration = threading.Event()
+        migration_calls = []
+
+        def delayed_migration(conn: sqlite3.Connection) -> None:
+            migration_calls.append(conn)
+            migration_started.set()
+            assert release_migration.wait(timeout=5)
+            migrate(conn)
+
+        def read_index() -> int:
+            idx = SymbolIndex(str(db))
+            try:
+                return idx.find_symbol("Заказ")[0]["id"]
+            finally:
+                idx.close()
+
+        monkeypatch.setattr(SymbolIndex, "_migrate_file_ids", staticmethod(delayed_migration))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(read_index)
+            try:
+                assert migration_started.wait(timeout=5)
+                second = pool.submit(read_index)
+                with pytest.raises(TimeoutError):
+                    second.result(timeout=0.05)
+            finally:
+                release_migration.set()
+            assert first.result(timeout=5) == second.result(timeout=5) == 17
+        assert len(migration_calls) == 1
+
     def test_existing_calls_table_gets_receiver_expression(self, tmp_path: Path) -> None:
         db = tmp_path / "legacy.sqlite"
         index = SymbolIndex(str(db))
@@ -1790,7 +1946,7 @@ class TestFindUnusedSymbols:
     def test_unused_private_function_detected(self, symbol_index: SymbolIndex) -> None:
         symbol_index.upsert_file(self._FILE, [self._sym("НеВызывается")], [])
         unused = symbol_index.find_unused_symbols(self._FILE)
-        assert any(u["name"] == "НеВызывается" for u in unused)
+        assert [(u["name"], u["file_path"]) for u in unused] == [("НеВызывается", self._FILE)]
 
     def test_used_function_not_in_unused(self, symbol_index: SymbolIndex) -> None:
         symbol_index.upsert_file(self._FILE, [self._sym("Вызывается")], [])

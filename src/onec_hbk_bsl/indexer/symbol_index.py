@@ -31,15 +31,20 @@ from onec_hbk_bsl.indexer.db_path import (
 # their previous value so the next run performs one full scope reconciliation.
 INDEX_POLICY_VERSION = 2
 
-SCHEMA_SQL = """
-PRAGMA journal_mode=WAL;
-PRAGMA foreign_keys=ON;
+# SQLite layout version, independent of the workspace discovery policy.
+FILE_ID_SCHEMA_VERSION = 1
+
+CODE_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS files (
+    id   INTEGER PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE
+);
 
 CREATE TABLE IF NOT EXISTS symbols (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     name        TEXT NOT NULL,
     name_lower  TEXT NOT NULL DEFAULT '',  -- casefold(name) for fast case-insensitive lookup
-    file_path   TEXT NOT NULL,
+    file_id     INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
     line        INTEGER NOT NULL,
     character   INTEGER NOT NULL DEFAULT 0,
     end_line    INTEGER NOT NULL DEFAULT 0,
@@ -52,36 +57,9 @@ CREATE TABLE IF NOT EXISTS symbols (
     indexed_at  REAL NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_path);
-
--- FTS5 virtual table for fast substring/prefix search
-CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
-    name,
-    file_path UNINDEXED,
-    signature UNINDEXED,
-    content='symbols',
-    content_rowid='id'
-);
-
--- Keep FTS in sync
-CREATE TRIGGER IF NOT EXISTS symbols_ai AFTER INSERT ON symbols BEGIN
-    INSERT INTO symbols_fts(rowid, name, file_path, signature)
-    VALUES (new.id, new.name, new.file_path, new.signature);
-END;
-CREATE TRIGGER IF NOT EXISTS symbols_ad AFTER DELETE ON symbols BEGIN
-    INSERT INTO symbols_fts(symbols_fts, rowid, name, file_path, signature)
-    VALUES ('delete', old.id, old.name, old.file_path, old.signature);
-END;
-CREATE TRIGGER IF NOT EXISTS symbols_au AFTER UPDATE ON symbols BEGIN
-    INSERT INTO symbols_fts(symbols_fts, rowid, name, file_path, signature)
-    VALUES ('delete', old.id, old.name, old.file_path, old.signature);
-    INSERT INTO symbols_fts(rowid, name, file_path, signature)
-    VALUES (new.id, new.name, new.file_path, new.signature);
-END;
-
 CREATE TABLE IF NOT EXISTS calls (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
-    caller_file          TEXT NOT NULL,
+    file_id              INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
     caller_line          INTEGER NOT NULL,
     caller_character     INTEGER NOT NULL DEFAULT 0,
     caller_name          TEXT,               -- name of the containing procedure/function
@@ -92,11 +70,48 @@ CREATE TABLE IF NOT EXISTS calls (
                                               -- NULL for bare/unqualified calls
 );
 
-CREATE INDEX IF NOT EXISTS idx_calls_caller      ON calls(caller_file, caller_line);
-CREATE INDEX IF NOT EXISTS idx_calls_caller_name ON calls(caller_name);
-CREATE INDEX IF NOT EXISTS idx_calls_callee_order ON calls(callee_name_lower, caller_file, caller_line);
-CREATE INDEX IF NOT EXISTS idx_calls_caller_name_line ON calls(caller_file, caller_name, caller_line);
+"""
 
+CODE_INDEXES_SQL = """
+CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_id);
+CREATE INDEX IF NOT EXISTS idx_symbols_name_lower ON symbols(name_lower);
+CREATE INDEX IF NOT EXISTS idx_symbols_name_file ON symbols(name_lower, file_id);
+CREATE INDEX IF NOT EXISTS idx_calls_callee ON calls(callee_name_lower);
+CREATE INDEX IF NOT EXISTS idx_calls_caller      ON calls(file_id, caller_line);
+CREATE INDEX IF NOT EXISTS idx_calls_caller_name ON calls(caller_name);
+CREATE INDEX IF NOT EXISTS idx_calls_callee_order ON calls(callee_name_lower, file_id, caller_line);
+CREATE INDEX IF NOT EXISTS idx_calls_caller_name_line ON calls(file_id, caller_name, caller_line);
+
+"""
+
+FTS5_TABLE_SQL = """
+CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
+    name,
+    signature UNINDEXED,
+    content='symbols',
+    content_rowid='id'
+);
+
+"""
+
+FTS5_TRIGGER_SQL = """
+CREATE TRIGGER IF NOT EXISTS symbols_ai AFTER INSERT ON symbols BEGIN
+    INSERT INTO symbols_fts(rowid, name, signature)
+    VALUES (new.id, new.name, new.signature);
+END;
+CREATE TRIGGER IF NOT EXISTS symbols_ad AFTER DELETE ON symbols BEGIN
+    INSERT INTO symbols_fts(symbols_fts, rowid, name, signature)
+    VALUES ('delete', old.id, old.name, old.signature);
+END;
+CREATE TRIGGER IF NOT EXISTS symbols_au AFTER UPDATE ON symbols BEGIN
+    INSERT INTO symbols_fts(symbols_fts, rowid, name, signature)
+    VALUES ('delete', old.id, old.name, old.signature);
+    INSERT INTO symbols_fts(rowid, name, signature)
+    VALUES (new.id, new.name, new.signature);
+END;
+"""
+
+STATE_TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS git_state (
     id             INTEGER PRIMARY KEY CHECK (id = 1),  -- singleton row
     commit_hash    TEXT,
@@ -144,23 +159,65 @@ CREATE TABLE IF NOT EXISTS metadata_state (
 );
 """
 
-# Recreated after bulk index (must match SCHEMA_SQL trigger bodies).
-FTS5_TRIGGER_SQL = """
-CREATE TRIGGER IF NOT EXISTS symbols_ai AFTER INSERT ON symbols BEGIN
-    INSERT INTO symbols_fts(rowid, name, file_path, signature)
-    VALUES (new.id, new.name, new.file_path, new.signature);
-END;
-CREATE TRIGGER IF NOT EXISTS symbols_ad AFTER DELETE ON symbols BEGIN
-    INSERT INTO symbols_fts(symbols_fts, rowid, name, file_path, signature)
-    VALUES ('delete', old.id, old.name, old.file_path, old.signature);
-END;
-CREATE TRIGGER IF NOT EXISTS symbols_au AFTER UPDATE ON symbols BEGIN
-    INSERT INTO symbols_fts(symbols_fts, rowid, name, file_path, signature)
-    VALUES ('delete', old.id, old.name, old.file_path, old.signature);
-    INSERT INTO symbols_fts(rowid, name, file_path, signature)
-    VALUES (new.id, new.name, new.file_path, new.signature);
-END;
+SYMBOLS_VIEW_SQL = """
+CREATE VIEW IF NOT EXISTS symbols_with_paths AS
+SELECT s.id, s.name, s.name_lower, f.path AS file_path, s.line, s.character,
+       s.end_line, s.end_character, s.kind, s.is_export, s.container,
+       s.signature, s.doc_comment, s.indexed_at
+FROM symbols s JOIN files f ON f.id = s.file_id;
 """
+
+SCHEMA_SQL = (
+    CODE_TABLES_SQL
+    + CODE_INDEXES_SQL
+    + STATE_TABLES_SQL
+    + FTS5_TABLE_SQL
+    + FTS5_TRIGGER_SQL
+    + SYMBOLS_VIEW_SQL
+)
+
+FILE_ID_MIGRATION_SQL = "".join(
+    (
+        """
+BEGIN IMMEDIATE;
+DROP TRIGGER IF EXISTS symbols_ai;
+DROP TRIGGER IF EXISTS symbols_ad;
+DROP TRIGGER IF EXISTS symbols_au;
+DROP TABLE IF EXISTS symbols_fts;
+ALTER TABLE symbols RENAME TO old_symbols;
+ALTER TABLE calls RENAME TO old_calls;
+""",
+        CODE_TABLES_SQL,
+        """
+INSERT INTO files(path)
+    SELECT file_path FROM old_symbols UNION SELECT caller_file FROM old_calls;
+INSERT INTO symbols (
+    id, name, name_lower, file_id, line, character, end_line, end_character,
+    kind, is_export, container, signature, doc_comment, indexed_at
+)
+SELECT s.id, s.name, COALESCE(NULLIF(s.name_lower, ''), LOWER(s.name)),
+       f.id, s.line, s.character, s.end_line, s.end_character,
+       s.kind, s.is_export, s.container, s.signature, s.doc_comment, s.indexed_at
+FROM old_symbols s JOIN files f ON f.path = s.file_path;
+INSERT INTO calls (
+    id, file_id, caller_line, caller_character, caller_name,
+    callee_name, callee_name_lower, callee_args_count, receiver_expression
+)
+SELECT c.id, f.id, c.caller_line, c.caller_character, c.caller_name,
+       c.callee_name, COALESCE(NULLIF(c.callee_name_lower, ''), LOWER(c.callee_name)),
+       c.callee_args_count, c.receiver_expression
+FROM old_calls c JOIN files f ON f.path = c.caller_file;
+DROP TABLE old_symbols;
+DROP TABLE old_calls;
+""",
+        CODE_INDEXES_SQL,
+        FTS5_TABLE_SQL,
+        FTS5_TRIGGER_SQL,
+        SYMBOLS_VIEW_SQL,
+        "INSERT INTO symbols_fts(symbols_fts) VALUES ('rebuild'); COMMIT;",
+    )
+)
+
 
 CORRUPT_DB_ERROR_FRAGMENTS = (
     "file is not a database",
@@ -218,8 +275,7 @@ class SymbolIndex:
                 self._fallback_to_memory()
             else:
                 raise
-        # Heavy data migrations (index build / data population) run in background
-        # so they don't block LSP startup.
+        # Refresh lookup keys and planner statistics without holding up startup.
         self._migration_thread = threading.Thread(
             target=self._migrate_background, daemon=True, name="bsl-db-migrate"
         )
@@ -246,9 +302,14 @@ class SymbolIndex:
             if acquired:
                 self._initialize_schema()
                 return
-            # Another process is indexing.  Avoid schema writes and verify that the
-            # existing cache is usable; callers can still serve read queries.
-            self._conn().execute("SELECT 1 FROM symbols LIMIT 1").fetchone()
+            version = self._conn().execute("PRAGMA user_version").fetchone()[0]
+            if version == FILE_ID_SCHEMA_VERSION:
+                return
+        # A second opener must wait for the migration before using the new SQL.
+        with index_storage_lock(self.db_path, blocking=True) as acquired:
+            if not acquired:
+                raise RuntimeError("Could not acquire the index schema migration lock")
+            self._initialize_schema()
 
     @staticmethod
     def _read_env_int(name: str, default: int, *, minimum: int | None = None) -> int:
@@ -329,43 +390,8 @@ class SymbolIndex:
                 "ALTER TABLE git_state ADD COLUMN index_policy_version INTEGER NOT NULL DEFAULT 1"
             )
 
-        # Ensure metadata tables exist for databases created before metadata support
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS meta_objects (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                name        TEXT NOT NULL,
-                name_lower  TEXT NOT NULL,
-                kind        TEXT NOT NULL,
-                synonym_ru  TEXT NOT NULL DEFAULT '',
-                file_path   TEXT NOT NULL DEFAULT '',
-                collection  TEXT NOT NULL DEFAULT '',
-                indexed_at  REAL NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_meta_objects_name_kind ON meta_objects(name_lower, kind);
-            CREATE INDEX IF NOT EXISTS idx_meta_objects_collection ON meta_objects(collection);
-            CREATE TABLE IF NOT EXISTS meta_members (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                object_id    INTEGER NOT NULL REFERENCES meta_objects(id) ON DELETE CASCADE,
-                name         TEXT NOT NULL,
-                name_lower   TEXT NOT NULL,
-                kind         TEXT NOT NULL,
-                type_info    TEXT NOT NULL DEFAULT '',
-                synonym_ru   TEXT NOT NULL DEFAULT ''
-            );
-            CREATE INDEX IF NOT EXISTS idx_meta_members_object ON meta_members(object_id);
-            CREATE INDEX IF NOT EXISTS idx_meta_members_name ON meta_members(name_lower);
-            CREATE TABLE IF NOT EXISTS metadata_state (
-                id           INTEGER PRIMARY KEY CHECK (id = 1),
-                config_root  TEXT NOT NULL DEFAULT '',
-                fingerprint  TEXT NOT NULL DEFAULT '',
-                object_count INTEGER NOT NULL DEFAULT 0,
-                member_count INTEGER NOT NULL DEFAULT 0,
-                indexed_at   REAL NOT NULL
-            );
-        """)
-
     def _migrate_background(self) -> None:
-        """Heavy migrations: index creation and data population, run in background thread."""
+        """Backfill lookup keys and refresh planner statistics in the background."""
         if self.db_path == ":memory:":
             return
         with index_storage_lock(self.db_path) as acquired:
@@ -376,28 +402,7 @@ class SymbolIndex:
     def _migrate_background_locked(self) -> None:
         try:
             conn = self._conn()
-            # Symbols: name_lower index (fast — index already built or instant for empty table)
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_symbols_name_lower ON symbols(name_lower)")
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_symbols_name_file ON symbols(name_lower, file_path)"
-            )
-            # Populate name_lower for existing rows that have empty value
             conn.execute("UPDATE symbols SET name_lower = LOWER(name) WHERE name_lower = ''")
-
-            # Calls: drop old index on callee_name (useless after migration to callee_name_lower)
-            old_idx = conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_calls_callee'"
-            ).fetchone()
-            if old_idx and old_idx[0] and "callee_name_lower" not in old_idx[0]:
-                conn.execute("DROP INDEX idx_calls_callee")
-            # Create correct index on callee_name_lower
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_calls_callee ON calls(callee_name_lower)")
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_calls_callee_order ON calls(callee_name_lower, caller_file, caller_line)"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_calls_caller_name_line ON calls(caller_file, caller_name, caller_line)"
-            )
             conn.execute(
                 "UPDATE calls SET callee_name_lower = LOWER(callee_name) WHERE callee_name_lower = ''"
             )
@@ -410,9 +415,35 @@ class SymbolIndex:
 
     def _initialize_schema(self) -> None:
         conn = self._conn()
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > FILE_ID_SCHEMA_VERSION:
+            self.close()
+            raise RuntimeError(f"Unsupported SQLite index schema version: {version}")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(symbols)")}
+        if columns and version < FILE_ID_SCHEMA_VERSION:
+            try:
+                conn.executescript(STATE_TABLES_SQL)
+                self._migrate_sync(conn)
+                if "file_path" in columns:
+                    self._migrate_file_ids(conn)
+                # A previous run may have committed the new schema before VACUUM.
+                self.compact()
+            except sqlite3.DatabaseError as exc:
+                self.close()
+                raise RuntimeError(f"Could not migrate SQLite index {self.db_path}: {exc}") from exc
         conn.executescript(SCHEMA_SQL)
         self._migrate_sync(conn)
-        conn.commit()
+        conn.execute(f"PRAGMA user_version={FILE_ID_SCHEMA_VERSION}")
+
+    @staticmethod
+    def _migrate_file_ids(conn: sqlite3.Connection) -> None:
+        """Copy indexed rows and rebuild FTS in one transaction."""
+        try:
+            conn.executescript(FILE_ID_MIGRATION_SQL)
+        except sqlite3.DatabaseError:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
 
     def _fallback_to_memory(self) -> None:
         self.close()
@@ -498,6 +529,7 @@ class SymbolIndex:
         if journal_row is None or str(journal_row[0]).casefold() != "wal":
             _safe_pragma("PRAGMA journal_mode=DELETE")
         _safe_pragma("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA foreign_keys=ON")
         _safe_pragma(
             f"PRAGMA wal_autocheckpoint={self._read_env_int('BSL_SQLITE_WAL_AUTOCHECKPOINT', 1000, minimum=1)}"
         )
@@ -696,23 +728,31 @@ class SymbolIndex:
         calls: list[dict],
         now: float,
     ) -> None:
-        conn.execute("DELETE FROM symbols WHERE file_path = ?", (file_path,))
-        conn.execute("DELETE FROM calls WHERE caller_file = ?", (file_path,))
+        if not symbols and not calls:
+            conn.execute("DELETE FROM files WHERE path = ?", (file_path,))
+            return
+
+        conn.execute(
+            "INSERT INTO files(path) VALUES (?) ON CONFLICT(path) DO NOTHING", (file_path,)
+        )
+        file_id = conn.execute("SELECT id FROM files WHERE path = ?", (file_path,)).fetchone()[0]
+        conn.execute("DELETE FROM symbols WHERE file_id = ?", (file_id,))
+        conn.execute("DELETE FROM calls WHERE file_id = ?", (file_id,))
 
         conn.executemany(
             """
             INSERT INTO symbols
-                (name, name_lower, file_path, line, character, end_line, end_character,
+                (name, name_lower, file_id, line, character, end_line, end_character,
                  kind, is_export, container, signature, doc_comment, indexed_at)
             VALUES
-                (:name, :name_lower, :file_path, :line, :character, :end_line, :end_character,
+                (:name, :name_lower, :file_id, :line, :character, :end_line, :end_character,
                  :kind, :is_export, :container, :signature, :doc_comment, :indexed_at)
             """,
             [
                 {
                     "name": s.get("name", ""),
                     "name_lower": s.get("name", "").casefold(),
-                    "file_path": file_path,
+                    "file_id": file_id,
                     "line": s.get("line", 0),
                     "character": s.get("character", 0),
                     "end_line": s.get("end_line", 0),
@@ -731,17 +771,17 @@ class SymbolIndex:
         conn.executemany(
             """
             INSERT INTO calls (
-                caller_file, caller_line, caller_character, caller_name,
+                file_id, caller_line, caller_character, caller_name,
                 callee_name, callee_name_lower, callee_args_count, receiver_expression
             )
             VALUES (
-                :caller_file, :caller_line, :caller_character, :caller_name,
+                :file_id, :caller_line, :caller_character, :caller_name,
                 :callee_name, :callee_name_lower, :callee_args_count, :receiver_expression
             )
             """,
             [
                 {
-                    "caller_file": file_path,
+                    "file_id": file_id,
                     "caller_line": c.get("caller_line", 0),
                     "caller_character": c.get("caller_character", 0),
                     "caller_name": c.get("caller_name"),
@@ -783,13 +823,11 @@ class SymbolIndex:
         """Remove all index data for a file (called when file is deleted)."""
         conn = self._conn()
         if self._bulk_write_active:
-            conn.execute("DELETE FROM symbols WHERE file_path = ?", (file_path,))
-            conn.execute("DELETE FROM calls WHERE caller_file = ?", (file_path,))
+            conn.execute("DELETE FROM files WHERE path = ?", (file_path,))
         else:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
-                conn.execute("DELETE FROM symbols WHERE file_path = ?", (file_path,))
-                conn.execute("DELETE FROM calls WHERE caller_file = ?", (file_path,))
+                conn.execute("DELETE FROM files WHERE path = ?", (file_path,))
 
     def save_commit(
         self,
@@ -849,8 +887,8 @@ class SymbolIndex:
             fts_query = name.strip() + "*"
             sql = """
                 SELECT s.*
-                FROM symbols s
-                JOIN symbols_fts f ON s.id = f.rowid
+                FROM symbols_with_paths s
+                JOIN symbols_fts ON s.id = symbols_fts.rowid
                 WHERE symbols_fts MATCH :fts_query
                   AND (:file_filter IS NULL OR s.file_path LIKE :file_like)
                 ORDER BY rank
@@ -864,13 +902,13 @@ class SymbolIndex:
             }
             return self._read_list(lambda conn: conn.execute(sql, params).fetchall())
         else:
-            # Use pre-computed name_lower for index-assisted case-insensitive lookup.
-            # No ORDER BY — avoids temp B-tree sort on large result sets (e.g. Записать: 3000+ rows).
-            # The index scan order is already deterministic enough for IDE hover/definition use.
+            # Match the row order of the name index independently of the join plan.
             sql = """
-                SELECT * FROM symbols
-                WHERE name_lower = :name_lower
-                  AND (:file_filter IS NULL OR file_path LIKE :file_like)
+                SELECT s.*
+                FROM symbols_with_paths s
+                WHERE s.name_lower = :name_lower
+                  AND (:file_filter IS NULL OR s.file_path LIKE :file_like)
+                ORDER BY s.id
                 LIMIT :limit
             """
             params = {
@@ -897,7 +935,7 @@ class SymbolIndex:
         """
         sql = """
             SELECT s.*, COUNT(*) OVER () AS candidate_count
-            FROM symbols s
+            FROM symbols_with_paths s
             WHERE s.name_lower = :name_lower
               AND (:file_filter IS NULL OR s.file_path LIKE :file_like)
             ORDER BY
@@ -951,7 +989,7 @@ class SymbolIndex:
         return self._read_list(
             lambda conn: conn.execute(
                 """
-                SELECT s.* FROM symbols s
+                SELECT s.* FROM symbols_with_paths s
                 WHERE s.file_path = ?
                   AND s.kind IN ('procedure', 'function')
                   AND s.is_export = 0
@@ -1003,16 +1041,17 @@ class SymbolIndex:
         Returns dicts with: caller_file, caller_line, caller_name, callee_name.
         """
         sql = """
-                SELECT c.caller_file, c.caller_line, c.caller_character, c.caller_name, c.callee_name,
+                SELECT f.path AS caller_file, c.caller_line, c.caller_character, c.caller_name, c.callee_name,
                        c.receiver_expression,
                        s.signature as caller_signature
                 FROM calls c
-                LEFT JOIN symbols s ON s.name_lower = c.callee_name_lower AND s.file_path = c.caller_file
+                JOIN files f ON f.id = c.file_id
+                LEFT JOIN symbols s ON s.name_lower = c.callee_name_lower AND s.file_id = c.file_id
                 WHERE c.callee_name_lower = ?
                 """
         params: list[Any] = [callee_name.casefold()]
         if scope_file is not None:
-            sql += " AND c.caller_file = ?"
+            sql += " AND c.file_id = (SELECT id FROM files WHERE path = ?)"
             params.append(scope_file)
         if receiver_name is not None:
             sql += """ AND (
@@ -1022,7 +1061,7 @@ class SymbolIndex:
             )"""
             params.append(receiver_name)
             params.append(receiver_name)
-        sql += " ORDER BY c.caller_file, c.caller_line"
+        sql += " ORDER BY f.path, c.caller_line, c.id"
         if limit is not None:
             sql += " LIMIT ?"
             params.append(limit)
@@ -1053,10 +1092,11 @@ class SymbolIndex:
                 lambda conn: conn.execute(
                     """
                     SELECT c.callee_name, c.caller_line, c.caller_character, c.callee_args_count,
-                           s.file_path as callee_file, s.line as callee_line, s.signature as callee_sig
+                           f.path AS callee_file, s.line as callee_line, s.signature as callee_sig
                     FROM calls c
                     LEFT JOIN symbols s ON s.name_lower = c.callee_name_lower
-                    WHERE c.caller_file = ?
+                    LEFT JOIN files f ON f.id = s.file_id
+                    WHERE c.file_id = (SELECT id FROM files WHERE path = ?)
                       AND c.caller_name = ?
                     ORDER BY c.caller_line
                     """,
@@ -1068,10 +1108,11 @@ class SymbolIndex:
                 lambda conn: conn.execute(
                     """
                     SELECT c.callee_name, c.caller_line, c.caller_character, c.callee_args_count,
-                           s.file_path as callee_file, s.line as callee_line, s.signature as callee_sig
+                           f.path AS callee_file, s.line as callee_line, s.signature as callee_sig
                     FROM calls c
                     LEFT JOIN symbols s ON s.name_lower = c.callee_name_lower
-                    WHERE c.caller_file = ?
+                    LEFT JOIN files f ON f.id = s.file_id
+                    WHERE c.file_id = (SELECT id FROM files WHERE path = ?)
                       AND c.caller_line BETWEEN ? AND ?
                     ORDER BY c.caller_line
                     """,
@@ -1082,10 +1123,11 @@ class SymbolIndex:
             lambda conn: conn.execute(
                 """
                 SELECT c.callee_name, c.caller_line, c.caller_character, c.callee_args_count,
-                       s.file_path as callee_file, s.line as callee_line, s.signature as callee_sig
+                       f.path AS callee_file, s.line as callee_line, s.signature as callee_sig
                 FROM calls c
                 LEFT JOIN symbols s ON s.name_lower = c.callee_name_lower
-                WHERE c.caller_file = ?
+                LEFT JOIN files f ON f.id = s.file_id
+                WHERE c.file_id = (SELECT id FROM files WHERE path = ?)
                 ORDER BY c.caller_line
                 """,
                 (caller_file,),
@@ -1096,18 +1138,14 @@ class SymbolIndex:
         """Return all symbols defined in a file, ordered by line."""
         return self._read_list(
             lambda conn: conn.execute(
-                "SELECT * FROM symbols WHERE file_path = ? ORDER BY line",
+                "SELECT * FROM symbols_with_paths WHERE file_path = ? ORDER BY line",
                 (file_path,),
             ).fetchall()
         )
 
     def get_indexed_files(self) -> set[str]:
         """Return file paths currently represented by symbol or call rows."""
-        rows = self._read_list(
-            lambda conn: conn.execute(
-                "SELECT file_path AS path FROM symbols UNION SELECT caller_file AS path FROM calls"
-            ).fetchall()
-        )
+        rows = self._read_list(lambda conn: conn.execute("SELECT path FROM files").fetchall())
         return {str(row["path"]) for row in rows}
 
     def get_last_commit(self) -> str | None:
@@ -1138,7 +1176,7 @@ class SymbolIndex:
         name_lo = module_name.casefold()
         return self._read_list(
             lambda conn: conn.execute(
-                "SELECT * FROM symbols WHERE is_export=1 "
+                "SELECT * FROM symbols_with_paths WHERE is_export=1 "
                 "AND (LOWER(REPLACE(REPLACE(file_path,'\\\\','/'),'.bsl','')) LIKE ? "
                 " OR  LOWER(REPLACE(REPLACE(file_path,'\\\\','/'),'.os',''))  LIKE ?) "
                 "ORDER BY name_lower LIMIT 100",
@@ -1399,7 +1437,7 @@ class SymbolIndex:
 
         def _read_stats(conn: sqlite3.Connection) -> dict[str, Any]:
             symbol_count = conn.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
-            file_count = conn.execute("SELECT COUNT(DISTINCT file_path) FROM symbols").fetchone()[0]
+            file_count = conn.execute("SELECT COUNT(DISTINCT file_id) FROM symbols").fetchone()[0]
             call_count = conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
             meta_count = conn.execute("SELECT COUNT(*) FROM meta_objects").fetchone()[0]
             last_commit_row = conn.execute(
