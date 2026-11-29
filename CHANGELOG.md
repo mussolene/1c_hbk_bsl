@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.59] - 2026-11-29
+
+### Added
+
+- BSL023 поддерживает настройку основного списка служебных тегов,
+  дополнительных тегов и исключений.
+
+### Fixed
+
+- BSL148 учитывает настройку циклов для последнего цикла в теле функции
+  и проверяет достижимые выходы через `Прервать`.
+- BSL209 отмечает каждый оператор `ИЛИ` в цепочке условий соединения,
+  если условия относятся к разным полям.
+- BSL234 проверяет обращения к вложенным полям в выражениях запроса
+  с псевдонимом.
+- BSL255 выдаёт одно предупреждение на вызов `Число` во вложенной `Попытке`.
+- BSL262 проверяет первое присваивание текста ошибки в обработчике исключения,
+  когда этот текст передаётся в журнал регистрации.
+- Компаратор BSLLS сопоставляет результаты по пути файла. Релизный CI
+  запускает внешние тесты на зафиксированных исходниках BSLLS rc.10.
+
 ## [0.8.58] - 2026-11-28
 
 ### Fixed
@@ -787,7 +808,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.58...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.59...HEAD
+[0.8.59]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.58...v0.8.59
 [0.8.58]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.57...v0.8.58
 [0.8.57]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.56...v0.8.57
 [0.8.56]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.55...v0.8.56
