@@ -279,6 +279,29 @@ class TestFindCallers:
         callers = symbol_index.find_callers("НесуществующаяФункция")
         assert callers == []
 
+    def test_find_callers_orders_the_page_by_path_and_position(
+        self, symbol_index: SymbolIndex
+    ) -> None:
+        for path in ("/workspace/Z.bsl", "/workspace/A.bsl"):
+            symbol_index.upsert_file(
+                path,
+                [],
+                [
+                    {"callee_name": "Цель", "caller_line": 4, "caller_character": 9},
+                    {"callee_name": "Цель", "caller_line": 2, "caller_character": 7},
+                    {"callee_name": "Цель", "caller_line": 2, "caller_character": 3},
+                ],
+            )
+
+        page = symbol_index.find_callers("цель", limit=2)
+        assert [
+            (row["caller_file"], row["caller_line"], row["caller_character"]) for row in page
+        ] == [
+            ("/workspace/A.bsl", 2, 7),
+            ("/workspace/A.bsl", 2, 3),
+        ]
+        assert len(symbol_index.find_callers("Цель", limit=None)) == 6
+
     def test_find_callers_scope_file_restricts_results(self, symbol_index: SymbolIndex) -> None:
         """Two files each have their own unrelated same-named local procedure and caller."""
         for file_path in ("/workspace/ObjectA.bsl", "/workspace/ObjectB.bsl"):

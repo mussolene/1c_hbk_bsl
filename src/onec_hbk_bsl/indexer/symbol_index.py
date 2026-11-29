@@ -1044,33 +1044,39 @@ class SymbolIndex:
                 SELECT f.path AS caller_file, c.caller_line, c.caller_character, c.caller_name, c.callee_name,
                        c.receiver_expression,
                        s.signature as caller_signature
-                FROM calls c
-                JOIN files f ON f.id = c.file_id
+                FROM files f
+                CROSS JOIN calls c ON c.file_id = f.id
                 LEFT JOIN symbols s ON s.name_lower = c.callee_name_lower AND s.file_id = c.file_id
-                WHERE c.callee_name_lower = ?
+                WHERE c.callee_name_lower = :callee
                 """
-        params: list[Any] = [callee_name.casefold()]
+        params: dict[str, Any] = {"callee": callee_name.casefold()}
         if scope_file is not None:
-            sql += " AND c.file_id = (SELECT id FROM files WHERE path = ?)"
-            params.append(scope_file)
+            sql += " AND f.path = :path"
+            params["path"] = scope_file
+        else:
+            # Find matching paths through the call index. Reading those paths
+            # in lexical order lets the outer query stop at LIMIT without sorting calls.
+            sql += """
+                AND f.path IN (
+                    SELECT hit.path
+                    FROM (
+                        SELECT DISTINCT file_id FROM calls WHERE callee_name_lower = :callee
+                    ) matched
+                    JOIN files hit ON hit.id = matched.file_id
+                )
+                """
         if receiver_name is not None:
             sql += """ AND (
                 c.receiver_expression IS NULL
-                OR LOWER(c.receiver_expression) = LOWER(?)
-                OR LOWER(c.receiver_expression) LIKE '%.' || LOWER(?)
+                OR LOWER(c.receiver_expression) = LOWER(:receiver)
+                OR LOWER(c.receiver_expression) LIKE '%.' || LOWER(:receiver)
             )"""
-            params.append(receiver_name)
-            params.append(receiver_name)
+            params["receiver"] = receiver_name
         sql += " ORDER BY f.path, c.caller_line, c.id"
         if limit is not None:
-            sql += " LIMIT ?"
-            params.append(limit)
-        return self._read_list(
-            lambda conn: conn.execute(
-                sql,
-                tuple(params),
-            ).fetchall()
-        )
+            sql += " LIMIT :limit"
+            params["limit"] = limit
+        return self._read_list(lambda conn: conn.execute(sql, params).fetchall())
 
     def find_callees(
         self,

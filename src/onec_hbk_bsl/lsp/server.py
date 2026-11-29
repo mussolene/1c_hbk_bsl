@@ -32,7 +32,7 @@ import re as _re
 import threading
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -2365,26 +2365,30 @@ def on_references(ls: BslLanguageServer, params: ReferenceParams) -> list[Locati
     uri = params.text_document.uri
     pos = params.position
     content = ls._doc_get(uri, "")
-    index = ls.symbol_index_for_path(_uri_to_path(uri))
-    word = _word_at_position(content, pos.line, pos.character)
+    path = _uri_to_path(uri)
+    index = ls.symbol_index_for_path(path)
+    document_context = _get_lsp_document_context(
+        ls, uri, content, allow_sync_build=False, source_path=path
+    )
+    lines = (
+        document_context.snapshot.lines if document_context is not None else content.splitlines()
+    )
+    word = _word_at_position(content, pos.line, pos.character, lines=lines)
     if not word:
         return None
     receiver = None
-    path = _uri_to_path(uri)
-    document_context = _get_lsp_document_context(
-        ls,
-        uri,
-        content,
-        allow_sync_build=_allow_sync_local_scope_parse(content),
-        source_path=path,
-    )
-    if document_context is not None:
-        call_fact = _call_fact_at_position(
-            _lsp_semantic_facts(ls, path, document_context),
-            pos.line,
-            pos.character,
-            word,
+    if document_context is None:
+        document_context = _get_lsp_document_context(
+            ls,
+            uri,
+            content,
+            allow_sync_build=_allow_sync_local_scope_parse(content),
+            source_path=path,
         )
+    facts = None
+    if document_context is not None:
+        facts = _lsp_semantic_facts(ls, path, document_context)
+        call_fact = _call_fact_at_position(facts, pos.line, pos.character, word)
         if call_fact is not None and call_fact.receiver.state != "resolved":
             return None
         receiver = call_fact.receiver if call_fact is not None else None
@@ -2395,7 +2399,7 @@ def on_references(ls: BslLanguageServer, params: ReferenceParams) -> list[Locati
     if params.context and params.context.include_declaration:
         defs = [
             symbol
-            for symbol in _open_document_method_symbols(ls, uri, content)
+            for symbol in _document_method_symbols(facts, path)
             if symbol["name"].casefold() == word.casefold()
         ]
         if not defs:
@@ -2419,17 +2423,22 @@ def on_references(ls: BslLanguageServer, params: ReferenceParams) -> list[Locati
         locations.append(
             Location(
                 uri=uri,
-                range=_word_range_at_position(content, pos.line, pos.character),
+                range=_word_range_at_position(content, pos.line, pos.character, lines=lines),
             )
         )
     else:
         callers = index.find_callers(word, limit=200)
+        caller_uris: dict[str, str] = {}
         for c in callers:
+            caller_path = c["caller_file"]
+            caller_uri = caller_uris.get(caller_path)
+            if caller_uri is None:
+                caller_uris[caller_path] = caller_uri = _path_to_uri(caller_path)
             line = max(0, c["caller_line"] - 1)
             ch = _call_char_from_row(c)
             locations.append(
                 Location(
-                    uri=_path_to_uri(c["caller_file"]),
+                    uri=caller_uri,
                     range=Range(
                         start=Position(line=line, character=ch),
                         end=Position(line=line, character=ch + len(word)),
@@ -2458,7 +2467,12 @@ def _open_document_method_symbols(
         allow_sync_build=_allow_sync_local_scope_parse(content),
         source_path=path,
     )
-    if context is None:
+    facts = _lsp_semantic_facts(ls, path, context) if context is not None else None
+    return _document_method_symbols(facts, path)
+
+
+def _document_method_symbols(facts: Any, path: str) -> list[dict[str, Any]]:
+    if facts is None:
         return []
     return [
         {
@@ -2470,7 +2484,7 @@ def _open_document_method_symbols(
             "end_line": symbol.end_line,
             "end_character": symbol.end_character,
         }
-        for symbol in _lsp_semantic_facts(ls, path, context).symbols
+        for symbol in facts.symbols
         if symbol.kind in ("procedure", "function")
     ]
 
@@ -3180,11 +3194,9 @@ def _lsp_semantic_facts(
     context: _LspDocumentContext,
 ) -> Any:
     """Bind open-document facts to the owning workspace semantic revisions."""
-    from onec_hbk_bsl.analysis.semantic_facts import FactRevision  # noqa: PLC0415
-
     revisions = ls.workspace_run_context_for_path(path).revisions
-    revision = FactRevision.for_content(
-        context.snapshot.content,
+    revision = replace(
+        context.snapshot.content_revision,
         index=revisions.index,
         metadata=revisions.metadata,
         config=revisions.config,
@@ -3464,10 +3476,9 @@ def _get_lsp_document_context(
     source_path: str | None = None,
 ) -> _LspDocumentContext | None:
     """Return cached or freshly built semantic context for an LSP document."""
-    content_hash = _content_cache_key(content)
     with ls._parsed_doc_cache_lock:
         cached = ls._parsed_doc_cache.get(uri)
-        if isinstance(cached, _LspDocumentContext) and cached.content_hash == content_hash:
+        if isinstance(cached, _LspDocumentContext) and cached.snapshot.content == content:
             if source_path is not None:
                 cached.snapshot.path = source_path
             return cached
@@ -3482,7 +3493,7 @@ def _get_lsp_document_context(
     )
     with ls._parsed_doc_cache_lock:
         latest = ls._parsed_doc_cache.get(uri)
-        if isinstance(latest, _LspDocumentContext) and latest.content_hash == content_hash:
+        if isinstance(latest, _LspDocumentContext) and latest.snapshot.content == content:
             return latest
         if ls._doc_get(uri) == content:
             ls._parsed_doc_cache[uri] = context
@@ -3670,9 +3681,12 @@ def _make_snippet(label: str, signature: str | None) -> tuple[str, InsertTextFor
     return f"{label}({snippet_params})$0", InsertTextFormat.Snippet
 
 
-def _word_at_position(content: str, line: int, character: int) -> str:
+def _word_at_position(
+    content: str, line: int, character: int, *, lines: list[str] | None = None
+) -> str:
     """Extract the word (identifier) at a given position in the content."""
-    lines = content.splitlines()
+    if lines is None:
+        lines = content.splitlines()
     if line >= len(lines):
         return ""
     text = lines[line]
@@ -3720,13 +3734,16 @@ def _left_word_at_position(content: str, line: int, character: int) -> str:
     return text[lstart:lend]
 
 
-def _word_range_at_position(content: str, line: int, character: int) -> Range:
+def _word_range_at_position(
+    content: str, line: int, character: int, *, lines: list[str] | None = None
+) -> Range:
     """Return the LSP Range that covers the identifier at the given position.
 
     Used as ``originSelectionRange`` in LocationLink so VSCode highlights the
     call-site word when the user invokes Go-to-Definition / Peek Definition.
     """
-    lines = content.splitlines()
+    if lines is None:
+        lines = content.splitlines()
     if line >= len(lines):
         return Range(
             start=Position(line=line, character=character),

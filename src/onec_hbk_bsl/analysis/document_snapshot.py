@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from onec_hbk_bsl.analysis.call_graph import Call
 from onec_hbk_bsl.analysis.diagnostic.cst import iter_ts_nodes, tree_has_errors
@@ -35,6 +35,9 @@ from onec_hbk_bsl.analysis.sdbl_cst import select_top_without_order
 from onec_hbk_bsl.analysis.semantic import SemanticModel, extract_semantic_model
 from onec_hbk_bsl.analysis.source_positions import line_start_offsets
 from onec_hbk_bsl.analysis.symbols import Symbol
+
+if TYPE_CHECKING:
+    from onec_hbk_bsl.analysis.semantic_facts import FactRevision
 
 try:
     import tree_sitter_hbk as _ts_bsl
@@ -1758,6 +1761,9 @@ class DocumentSnapshot:
     _global_method_calls_cache: Any | None = None
     _ternary_spans_cache: Any | None = None
     _semantic_fact_snapshots: dict[Any, Any] | None = None
+    _content_revision: FactRevision | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     _semantic_fact_build_count: int = 0
     _cache_lock: threading.RLock = field(
         default_factory=threading.RLock,
@@ -3117,6 +3123,16 @@ class DocumentSnapshot:
         """Store global method-call facts shared by runtime rules."""
         self._global_method_calls_cache = calls
 
+    @property
+    def content_revision(self) -> FactRevision:
+        """Return the content-only semantic revision, hashed once per snapshot."""
+        with self._cache_lock:
+            if self._content_revision is None:
+                from onec_hbk_bsl.analysis.semantic_facts import FactRevision  # noqa: PLC0415
+
+                self._content_revision = FactRevision.for_content(self.content)
+            return self._content_revision
+
     def semantic_facts(
         self,
         revision: Any | None = None,
@@ -3125,13 +3141,12 @@ class DocumentSnapshot:
         receiver_resolver: Any | None = None,
     ) -> Any:
         """Return one immutable fact snapshot for this content and semantic revision."""
-        from onec_hbk_bsl.analysis.semantic_facts import (  # noqa: PLC0415
-            FactRevision,
-            build_semantic_fact_snapshot,
+        from onec_hbk_bsl.analysis.semantic_facts import (
+            build_semantic_fact_snapshot,  # noqa: PLC0415
         )
 
         if revision is None:
-            revision = FactRevision.for_content(self.content)
+            revision = self.content_revision
         with self._cache_lock:
             if self._semantic_fact_snapshots is None:
                 self._semantic_fact_snapshots = {}

@@ -2408,14 +2408,18 @@ class TestHandlerFunctions:
     def test_on_references_uses_caller_character(self, tmp_path, monkeypatch) -> None:
         from unittest.mock import MagicMock
 
+        from onec_hbk_bsl.lsp import server as lsp_server
         from onec_hbk_bsl.lsp.server import on_references
 
         ls = self._make_server(tmp_path, monkeypatch)
         uri = "file:///test.bsl"
         ls._docs[uri] = "МойВызов();\n"
 
+        path_to_uri = MagicMock(return_value="file:///workspace/a.bsl")
+        monkeypatch.setattr(lsp_server, "_path_to_uri", path_to_uri)
         ls.symbol_index.find_callers = lambda name, limit=200: [  # type: ignore[method-assign]
-            {"caller_file": "/workspace/a.bsl", "caller_line": 3, "caller_character": 10}
+            {"caller_file": "/workspace/a.bsl", "caller_line": 3, "caller_character": 10},
+            {"caller_file": "/workspace/a.bsl", "caller_line": 4, "caller_character": 2},
         ]
 
         params = MagicMock()
@@ -2424,9 +2428,68 @@ class TestHandlerFunctions:
         params.position.character = 2
         params.context.include_declaration = False
         result = on_references(ls, params)
-        assert result is not None
+        assert result is not None and len(result) == 2
         assert result[0].range.start.character == 10
         assert result[0].range.end.character == 18  # 10 + len("МойВызов")
+        assert result[1].uri == result[0].uri == "file:///workspace/a.bsl"
+        path_to_uri.assert_called_once_with("/workspace/a.bsl")
+
+    def test_references_reuse_snapshot_until_document_changes(self, tmp_path, monkeypatch) -> None:
+        from unittest.mock import MagicMock
+
+        from lsprotocol.types import (
+            Position,
+            ReferenceContext,
+            ReferenceParams,
+            TextDocumentIdentifier,
+        )
+
+        from onec_hbk_bsl.lsp.server import on_references
+
+        class TracedContent(str):
+            splits = 0
+            encodes = 0
+            hashes = 0
+
+            def splitlines(self, *args, **kwargs):
+                self.splits += 1
+                return super().splitlines(*args, **kwargs)
+
+            def encode(self, *args, **kwargs):
+                self.encodes += 1
+                return super().encode(*args, **kwargs)
+
+            def __hash__(self):
+                self.hashes += 1
+                return super().__hash__()
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        uri = (tmp_path / "test.bsl").as_uri()
+        params = ReferenceParams(
+            text_document=TextDocumentIdentifier(uri=uri),
+            position=Position(line=0, character=12),
+            context=ReferenceContext(include_declaration=True),
+        )
+        find_callers = MagicMock(return_value=[])
+        monkeypatch.setattr(ls.symbol_index, "find_callers", find_callers)
+        first = TracedContent("Процедура Первая()\r\nКонецПроцедуры\r\n")
+        ls.doc_state.set_doc(uri, first)
+
+        before = on_references(ls, params)
+        assert before and before[0].uri == uri
+        snapshot = ls._parsed_doc_cache[uri].snapshot
+        counts = first.splits, first.encodes, first.hashes
+        assert on_references(ls, params) == before
+        assert (first.splits, first.encodes, first.hashes) == counts
+        assert snapshot.semantic_fact_build_count == 1
+        find_callers.assert_called_with("Первая", limit=200)
+
+        second = TracedContent("Процедура Вторая()\r\nКонецПроцедуры\r\n")
+        ls.doc_state.set_doc(uri, second)
+        assert on_references(ls, params) == before
+        find_callers.assert_called_with("Вторая", limit=200)
+        replaced = ls._parsed_doc_cache[uri].snapshot
+        assert replaced.content_revision != snapshot.content_revision
 
     def test_call_hierarchy_incoming_caches_repeated_caller_lookups(
         self, tmp_path, monkeypatch
