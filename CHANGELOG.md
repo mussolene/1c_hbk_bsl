@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.63] - 2026-11-29
+
+### Changed
+
+- Поиск ссылок в SQLite обходит подходящие файлы в порядке путей и использует
+  существующие индексы вызовов без сортировки всей выдачи.
+- LSP переиспользует строки и хеш снимка документа и вычисляет URI каждого
+  файла один раз за запрос поиска ссылок.
+
 ## [0.8.62] - 2026-11-29
 
 ### Changed
@@ -843,7 +852,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.62...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.63...HEAD
+[0.8.63]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.62...v0.8.63
 [0.8.62]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.61...v0.8.62
 [0.8.61]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.60...v0.8.61
 [0.8.60]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.58...v0.8.60
