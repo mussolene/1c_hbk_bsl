@@ -75,6 +75,7 @@ TOML переопределяют JSON. Настройки из разных к�
 | LineLength | maxLineLength |
 | NumberOfOptionalParams | maxOptionalParamsCount |
 | NestedStatements | maxAllowedLevel |
+| UsingServiceTag | serviceTags, additionalServiceTags, excludedServiceTags |
 | NumberOfParams | maxParamsCount |
 | IfConditionComplexity | maxIfConditionComplexity |
 | AllFunctionPathMustHaveReturn | loopsExecutedAtLeastOnce |

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from onec_hbk_bsl.analysis.diagnostic.i18n import get_rule
 from onec_hbk_bsl.analysis.diagnostics import DiagnosticEngine
+from tests.diagnostic_test_support import BSLLS_TEST_RESOURCES
 
 
 def test_bsl150_default_pattern_emits_nothing() -> None:
@@ -47,9 +46,7 @@ def test_bsl150_can_skip_comments() -> None:
 
 @pytest.mark.external_bslls
 def test_bsl150_matches_bslls_configured_fixture() -> None:
-    fixture = Path(
-        ".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics/BadWordsDiagnostic.bsl"
-    )
+    fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "BadWordsDiagnostic.bsl"
     if not fixture.exists():
         pytest.skip("BSLLS fixture is not available")
 
@@ -73,9 +70,7 @@ def test_bsl150_matches_bslls_configured_fixture() -> None:
 
 @pytest.mark.external_bslls
 def test_bsl150_matches_bslls_configured_fixture_without_comments() -> None:
-    fixture = Path(
-        ".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics/BadWordsDiagnostic.bsl"
-    )
+    fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "BadWordsDiagnostic.bsl"
     if not fixture.exists():
         pytest.skip("BSLLS fixture is not available")
 

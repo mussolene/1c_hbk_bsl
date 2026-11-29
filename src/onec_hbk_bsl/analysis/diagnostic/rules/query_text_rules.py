@@ -659,28 +659,23 @@ def _sdbl_bsl209_field_identities(node: Any) -> set[str]:
 def _sdbl_bsl209_or_token_nodes(root: Any) -> list[Any]:
     out: list[Any] = []
 
-    def walk(node: Any, ancestors: tuple[Any, ...]) -> None:
-        if getattr(node, "type", None) == "OR_KEYWORD" and any(
-            getattr(ancestor, "type", None) == "join_clause" for ancestor in ancestors
-        ):
-            nearest_binary = next(
-                (
-                    ancestor
-                    for ancestor in reversed(ancestors)
-                    if getattr(ancestor, "type", None) == "binary_expression"
-                ),
-                None,
-            )
-            if (
-                nearest_binary is not None
-                and len(_sdbl_bsl209_field_identities(nearest_binary)) > 1
-            ):
-                out.append(node)
-        next_ancestors = (*ancestors, node)
-        for child in getattr(node, "children", ()) or ():
-            walk(child, next_ancestors)
+    def walk(node: Any, in_join: bool = False, multiple_fields: bool | None = None) -> None:
+        in_join = in_join or node.type == "join_clause"
+        if node.type == "OR_KEYWORD" and multiple_fields:
+            out.append(node)
+        if in_join and node.type == "binary_expression":
+            operator = node.child_by_field_name("operator")
+            if operator is not None and operator.type == "OR_KEYWORD":
+                if multiple_fields is None:
+                    multiple_fields = len(_sdbl_bsl209_field_identities(node)) > 1
+            else:
+                multiple_fields = None
+        elif node.type != "query_expression":
+            multiple_fields = None
+        for child in node.children:
+            walk(child, in_join, multiple_fields)
 
-    walk(root, ())
+    walk(root)
     return out
 
 

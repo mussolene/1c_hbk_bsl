@@ -2,25 +2,12 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
 
 from onec_hbk_bsl.analysis.formatter import BslFormatter
+from tests.diagnostic_test_support import BSLLS_TEST_RESOURCES
 
-_BSLLS_PROVIDER_FIXTURES = (
-    Path(
-        os.environ.get(
-            "BSLLS_SOURCE_ROOT",
-            str(Path(__file__).resolve().parents[1] / ".nosync" / "bsl-language-server"),
-        )
-    )
-    / "src"
-    / "test"
-    / "resources"
-    / "providers"
-)
+_BSLLS_PROVIDER_FIXTURES = BSLLS_TEST_RESOURCES / "providers"
 
 
 def _fixture(name: str) -> str:

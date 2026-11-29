@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from onec_hbk_bsl.analysis.diagnostics import DiagnosticEngine
+from tests.diagnostic_test_support import BSLLS_TEST_RESOURCES
 
 
 def test_bsl155_skips_only_var_before_proc(tmp_path: Path) -> None:
@@ -99,9 +100,7 @@ def test_bsl155_skips_ext_fragment_without_canonical_sibling(tmp_path: Path) -> 
 
 @pytest.mark.external_bslls
 def test_bsl155_matches_upstream_fixture_range() -> None:
-    p = Path(
-        ".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics/CodeBlockBeforeSubDiagnostic.bsl"
-    )
+    p = BSLLS_TEST_RESOURCES / "diagnostics" / "CodeBlockBeforeSubDiagnostic.bsl"
     if not p.exists():
         pytest.skip("BSLLS fixture is not available")
     engine = DiagnosticEngine(select={"BSL155"})

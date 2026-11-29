@@ -471,6 +471,75 @@ class TestBsllsConfig:
         diagnostics = engine.check_content(str(tmp_path / "module.bsl"), "А" * 31 + " = 1;\n")
         assert any(d.code == "BSL014" for d in diagnostics)
 
+    @pytest.mark.parametrize(
+        ("parameters", "lines", "expected"),
+        [
+            (
+                {},
+                ["// @strict-types", "    // ОТЛАДКА", "// REVIEW"],
+                [(1, "// @"), (2, "// ОТЛАДКА")],
+            ),
+            (
+                {"additionalServiceTags": "review"},
+                ["// REVIEW // TODO", "// review", "// ordinary review"],
+                [(1, "// TODO"), (2, "// review")],
+            ),
+            (
+                {
+                    "serviceTags": "todo|custom",
+                    "additionalServiceTags": r"review\b|custom|xxx",
+                    "excludedServiceTags": r"todo\b|custom|review",
+                },
+                ["// CUSTOM // REVIEW // xxx", "// todos", "// TODO", "// FIXME", "// reviewer"],
+                [(1, "// xxx"), (2, "// todo")],
+            ),
+            (
+                {"additionalServiceTags": "review", "excludedServiceTags": "@"},
+                ["// TODO: see // @annotation", "// @annotation // REVIEW", "// @annotation"],
+                [(1, "// TODO"), (2, "// REVIEW")],
+            ),
+            (
+                {
+                    "serviceTags": r"(ab)\2",
+                    "additionalServiceTags": r"(cd)\2|review \s* me|\#check",
+                },
+                ["// abab", "// cdcd", "// abcd", "// ReViEw me", "// #check", "// TODO"],
+                [(1, "// abab"), (2, "// cdcd"), (4, "// ReViEw me"), (5, "// #check")],
+            ),
+            (
+                {"additionalServiceTags": None, "excludedServiceTags": " \t"},
+                ["// ordinary comment", "// TODO"],
+                [(2, "// TODO")],
+            ),
+            (
+                {"serviceTags": ""},
+                ["// ordinary comment", "//"],
+                [(1, "// "), (2, "//")],
+            ),
+        ],
+    )
+    def test_service_tag_parameters_match_upstream(self, tmp_path, parameters, lines, expected):
+        from onec_hbk_bsl.cli.check import check_files
+
+        (tmp_path / ".bsl-language-server.json").write_text(
+            json.dumps(
+                {"diagnostics": {"mode": "ONLY", "parameters": {"UsingServiceTag": parameters}}}
+            ),
+            encoding="utf-8",
+        )
+        source = tmp_path / "module.bsl"
+        source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        diagnostics = check_files([str(source)], use_index=False)
+
+        assert [(d.line, d.message_args[0]) for d in diagnostics] == expected
+        assert [
+            (d.code, d.line, d.character, d.end_line, d.end_character) for d in diagnostics
+        ] == [
+            ("BSL023", line, lines[line - 1].index("//"), line, len(lines[line - 1]))
+            for line, _ in expected
+        ]
+
     def test_json_discovered_from_file_and_nearest_directory(self, tmp_path):
         (tmp_path / ".bsl-language-server.json").write_text(
             '{"diagnostics":{"mode":"OFF"}}', encoding="utf-8"

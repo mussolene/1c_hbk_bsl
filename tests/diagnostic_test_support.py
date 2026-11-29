@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import os
 import textwrap
 from pathlib import Path
 
 from onec_hbk_bsl.analysis.diagnostic.i18n import get_rule
 from onec_hbk_bsl.analysis.diagnostics import Diagnostic, DiagnosticEngine
+
+BSLLS_TEST_RESOURCES = (
+    Path(
+        os.environ.get("BSLLS_SOURCE_ROOT")
+        or Path(__file__).resolve().parents[1] / ".tmp/external-fixtures/bsl-language-server"
+    )
+    / "src/test/resources"
+)
 
 
 def _engine(**kwargs) -> DiagnosticEngine:

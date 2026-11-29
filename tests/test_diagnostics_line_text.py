@@ -13,7 +13,7 @@ from onec_hbk_bsl.analysis.diagnostics import (
     Severity,
 )
 from onec_hbk_bsl.analysis.document_snapshot import build_document_snapshot
-from tests.diagnostic_test_support import _check, _codes, _rule_msg
+from tests.diagnostic_test_support import BSLLS_TEST_RESOURCES, _check, _codes, _rule_msg
 
 pytestmark = pytest.mark.unit
 
@@ -338,10 +338,7 @@ class TestSecurityApiParityBatch:
 
     @pytest.mark.external_bslls
     def test_bsl272_synchronous_calls_matches_bslls_fixture(self, tmp_path: Path) -> None:
-        fixture = (
-            Path(__file__).resolve().parents[1]
-            / ".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics/UsingSynchronousCallsDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "UsingSynchronousCallsDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS upstream fixture is not available")
         content = fixture.read_text(encoding="utf-8")
@@ -821,9 +818,7 @@ class TestBsl200IncorrectLineBreak:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = Path(
-            ".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics/IncorrectLineBreakDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "IncorrectLineBreakDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
         diags = [
@@ -1120,9 +1115,7 @@ class TestBsl029MagicNumber:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = Path(
-            ".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics/MagicNumberDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "MagicNumberDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
         diags = [
@@ -1648,10 +1641,7 @@ class TestBsl279YoLetterUsage:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "YoLetterUsageDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "YoLetterUsageDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -1692,10 +1682,7 @@ class TestBsl227OneStatementPerLine:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "OneStatementPerLineDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "OneStatementPerLineDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -1715,10 +1702,7 @@ class TestBsl227OneStatementPerLine:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_end_file_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "OneStatementPerLineDiagnosticEndFile.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics/OneStatementPerLineDiagnosticEndFile.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -1738,10 +1722,7 @@ class TestBsl227OneStatementPerLine:
 class TestBsl149AssignAliasFieldsInQuery:
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "AssignAliasFieldsInQueryDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "AssignAliasFieldsInQueryDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -1764,10 +1745,7 @@ class TestBsl149AssignAliasFieldsInQuery:
 class TestBsl186ExtraCommas:
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "ExtraCommasDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "ExtraCommasDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 

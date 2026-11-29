@@ -15,7 +15,7 @@ from onec_hbk_bsl.analysis.diagnostics import (
 )
 from onec_hbk_bsl.indexer.metadata_parser import MetaMember, MetaObject
 from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
-from tests.diagnostic_test_support import _check, _codes, _rule_msg
+from tests.diagnostic_test_support import BSLLS_TEST_RESOURCES, _check, _codes, _rule_msg
 
 pytestmark = pytest.mark.unit
 
@@ -822,10 +822,7 @@ class TestBsl217MissingTempStorageDeletion:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = Path(
-            ".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics/"
-            "MissingTempStorageDeletionDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "MissingTempStorageDeletionDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
         diags = [
@@ -1287,9 +1284,7 @@ class TestBsl027UseGoto:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = Path(
-            ".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics/UsingGotoDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "UsingGotoDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
         diags = [
@@ -1361,10 +1356,7 @@ class TestBsl028MissingCodeTryCatchEx:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = Path(
-            ".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics/"
-            "MissingCodeTryCatchExDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "MissingCodeTryCatchExDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
         diags = [
@@ -2353,10 +2345,7 @@ class TestBsl258UnionAll:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "UnionAllDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "UnionAllDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS sources are not available")
 
@@ -2448,9 +2437,8 @@ class TestBsl210LogicalOrInWhereSection:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = Path(
-            ".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics/"
-            "LogicalOrInTheWhereSectionOfQueryDiagnostic.bsl"
+        fixture = (
+            BSLLS_TEST_RESOURCES / "diagnostics" / "LogicalOrInTheWhereSectionOfQueryDiagnostic.bsl"
         )
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
@@ -2686,9 +2674,8 @@ class TestBsl218MissingTemporaryFileDeletion:
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
         fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "MissingTemporaryFileDeletionDiagnostic.bsl"
-        )
+            BSLLS_TEST_RESOURCES / "diagnostics"
+        ) / "MissingTemporaryFileDeletionDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS sources are not available")
 
@@ -3433,10 +3420,7 @@ class TestBsl255TryNumber:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "TryNumberDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "TryNumberDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -3474,10 +3458,7 @@ class TestBsl257UnaryPlusInConcatenation:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "UnaryPlusInConcatenationDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "UnaryPlusInConcatenationDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -3527,9 +3508,8 @@ class TestBsl273VirtualTableCallWithoutParameters:
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
         fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "VirtualTableCallWithoutParametersDiagnostic.bsl"
-        )
+            BSLLS_TEST_RESOURCES / "diagnostics"
+        ) / "VirtualTableCallWithoutParametersDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -3579,9 +3559,8 @@ class TestBsl277WrongUseOfRollbackTransaction:
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
         fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "WrongUseOfRollbackTransactionMethodDiagnostic.bsl"
-        )
+            BSLLS_TEST_RESOURCES / "diagnostics"
+        ) / "WrongUseOfRollbackTransactionMethodDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -3621,9 +3600,8 @@ class TestBsl276WrongUseFunctionProceedWithCall:
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
         fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "WrongUseFunctionProceedWithCallDiagnostic.bsl"
-        )
+            BSLLS_TEST_RESOURCES / "diagnostics"
+        ) / "WrongUseFunctionProceedWithCallDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -3690,10 +3668,7 @@ class TestBsl263UseLessForEach:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "UseLessForEachDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "UseLessForEachDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -3756,10 +3731,7 @@ class TestBsl199IfElseIfEndsWithElse:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "IfElseIfEndsWithElseDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "IfElseIfEndsWithElseDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -3809,10 +3781,7 @@ class TestBsl198IfElseDuplicatedCondition:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "IfElseDuplicatedConditionDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "IfElseDuplicatedConditionDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -3869,10 +3838,7 @@ class TestBsl197IfElseDuplicatedCodeBlock:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "IfElseDuplicatedCodeBlockDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "IfElseDuplicatedCodeBlockDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -3901,9 +3867,8 @@ class TestBsl225NumberOfValuesInStructureConstructorBslls:
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
         fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "NumberOfValuesInStructureConstructorDiagnostic.bsl"
-        )
+            BSLLS_TEST_RESOURCES / "diagnostics"
+        ) / "NumberOfValuesInStructureConstructorDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -3972,10 +3937,7 @@ class TestBsl262UsageWriteLogEvent:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "UsageWriteLogEventDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "UsageWriteLogEventDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -4034,9 +3996,8 @@ class TestBsl151BeginTransactionBeforeTryCatch:
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
         fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "BeginTransactionBeforeTryCatchDiagnostic.bsl"
-        )
+            BSLLS_TEST_RESOURCES / "diagnostics"
+        ) / "BeginTransactionBeforeTryCatchDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -4097,9 +4058,8 @@ class TestBsl157CommitTransactionOutsideTryCatch:
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
         fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "CommitTransactionOutsideTryCatchDiagnostic.bsl"
-        )
+            BSLLS_TEST_RESOURCES / "diagnostics"
+        ) / "CommitTransactionOutsideTryCatchDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -4128,9 +4088,8 @@ class TestBsl157CommitTransactionOutsideTryCatch:
     @pytest.mark.external_bslls
     def test_matches_bslls_single_sub_fixture(self) -> None:
         fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "CommitTransactionOutsideTryCatchDiagnosticSingleSub.bsl"
-        )
+            BSLLS_TEST_RESOURCES / "diagnostics"
+        ) / "CommitTransactionOutsideTryCatchDiagnosticSingleSub.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS fixture is not available")
 
@@ -4164,10 +4123,7 @@ class TestBsl230PairingBrokenTransaction:
 
     @pytest.mark.external_bslls
     def test_matches_bslls_fixture(self) -> None:
-        fixture = (
-            Path(".tmp/external-fixtures/bsl-language-server/src/test/resources/diagnostics")
-            / "PairingBrokenTransactionDiagnostic.bsl"
-        )
+        fixture = BSLLS_TEST_RESOURCES / "diagnostics" / "PairingBrokenTransactionDiagnostic.bsl"
         if not fixture.exists():
             pytest.skip("BSLLS sources are not available")
 

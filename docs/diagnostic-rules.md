@@ -270,3 +270,6 @@ layer to the engine; supported BSLLS JSON keys appear on individual rule pages.
 | `bad-words-find-in-comments` | `true` |
 | `reserved-parameter-names-pattern` | `""` |
 | `bsl148-loops-executed-at-least-once` | `true` |
+| `service-tags` | `null` |
+| `additional-service-tags` | `null` |
+| `excluded-service-tags` | `null` |

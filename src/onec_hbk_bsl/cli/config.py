@@ -290,6 +290,9 @@ _EXTRA_ENGINE_KEYS: Final = (
     "bad-words-find-in-comments",
     "reserved-parameter-names-pattern",
     "bsl148-loops-executed-at-least-once",
+    "service-tags",
+    "additional-service-tags",
+    "excluded-service-tags",
 )
 
 # BSLLS v1.0.7 annotation defaults. Unmapped upstream rules are not enabled locally.
@@ -318,6 +321,11 @@ _BSLLS_PARAMETER_KEYS: Final = {
     "BSL014": {"maxLineLength": ("max-line-length", int)},
     "BSL015": {"maxOptionalParamsCount": ("max-optional-params", int)},
     "BSL020": {"maxAllowedLevel": ("max-nesting-depth", int)},
+    "BSL023": {
+        "serviceTags": ("service-tags", str),
+        "additionalServiceTags": ("additional-service-tags", (str, type(None))),
+        "excludedServiceTags": ("excluded-service-tags", (str, type(None))),
+    },
     "BSL031": {"maxParamsCount": ("max-params", int)},
     "BSL036": {"maxIfConditionComplexity": ("max-bool-ops", int)},
     "BSL148": {"loopsExecutedAtLeastOnce": ("bsl148-loops-executed-at-least-once", bool)},
@@ -369,7 +377,10 @@ def _load_bslls_config(path: Path) -> dict[str, Any]:
                     unsupported.append(f"parameters.{name}.{parameter}")
                     continue
                 key, expected_type = supported[parameter]
-                if type(setting) is not expected_type:
+                expected_types = (
+                    expected_type if isinstance(expected_type, tuple) else (expected_type,)
+                )
+                if type(setting) not in expected_types:
                     raise ValueError(f"BSLLS parameters.{name}.{parameter} has invalid type")
                 result[key] = setting
 

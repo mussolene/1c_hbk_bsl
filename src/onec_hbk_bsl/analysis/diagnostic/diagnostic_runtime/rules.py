@@ -1985,35 +1985,83 @@ class UsingHardcodePathRule(DiagnosticRuntimeRule):
 
 class UsingServiceTagRule(DiagnosticRuntimeRule):
     code = "BSL023"
-    _service_tag_re = re.compile(
-        r"//\s*("
+    _default_tags = (
         r"todo|fixme|!!|mrg|@|отладка|debug|для\s*отладки"
         r"|(?:\{\{|\}\})КОНСТРУКТОР_|(?:\{\{|\}\})MRG"
         r"|Вставить\s*содержимое\s*обработчика"
         r"|Paste\s*handler\s*content|Insert\s*handler\s*code"
         r"|Insert\s*handler\s*content|Insert\s*handler\s*contents"
-        r")",
-        re.IGNORECASE,
     )
+    _pattern_flags = re.IGNORECASE | re.MULTILINE | re.VERBOSE
+    _default_patterns = (
+        (re.compile(rf"//\s*+({_default_tags})", _pattern_flags),),
+        None,
+    )
+
+    @classmethod
+    def compile_patterns(
+        cls, service_tags: str | None, additional: str | None, excluded: str | None
+    ) -> tuple[tuple[re.Pattern[str], ...], re.Pattern[str] | None]:
+        patterns = cls._default_patterns[0]
+        exclusion = None
+        for name, value in (
+            ("serviceTags", service_tags),
+            ("additionalServiceTags", additional),
+            ("excludedServiceTags", excluded),
+        ):
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise ValueError(f"BSL023 {name} must be a regular expression string")
+            if name != "serviceTags" and not value.strip():
+                continue
+            try:
+                # The outer capturing group is part of the upstream numbering.
+                pattern = re.compile(rf"//\s*+({value})", cls._pattern_flags)
+            except re.error as exc:
+                raise ValueError(f"Invalid BSL023 {name}: {exc}") from exc
+            if name == "serviceTags":
+                patterns = (pattern,)
+            elif name == "additionalServiceTags":
+                patterns += (pattern,)
+            else:
+                exclusion = pattern
+        return patterns, exclusion
 
     def run(self, context: DiagnosticDocumentContext) -> list[Diagnostic]:
         storage = DiagnosticStorage(context.path)
+        patterns, exclusion = getattr(
+            context.diagnostics_engine, "_service_tag_patterns", self._default_patterns
+        )
         for idx, line in enumerate(context.lines):
             comment_start = _comment_start_outside_string(line)
             if comment_start < 0:
                 continue
-            match = self._service_tag_re.search(line, comment_start)
-            if match is None:
-                continue
-            storage.add_range(
-                code=self.code,
-                line=idx,
-                character=comment_start,
-                end_line=idx,
-                end_character=len(line),
-                severity=Severity.INFORMATION,
-                message_args=(match.group(),),
-            )
+            comment = line[comment_start:]
+            for pattern in patterns:
+                if exclusion is None:
+                    match = pattern.search(comment)
+                else:
+                    match = next(
+                        (
+                            match
+                            for match in pattern.finditer(comment)
+                            if exclusion.match(comment[match.start() :]) is None
+                        ),
+                        None,
+                    )
+                if match is None:
+                    continue
+                storage.add_range(
+                    code=self.code,
+                    line=idx,
+                    character=comment_start,
+                    end_line=idx,
+                    end_character=len(line),
+                    severity=Severity.INFORMATION,
+                    message_args=(match.group(),),
+                )
+                break
         return storage.diagnostics
 
 

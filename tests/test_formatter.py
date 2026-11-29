@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
 
 from onec_hbk_bsl.analysis.formatter import BslFormatter
+from tests.diagnostic_test_support import BSLLS_TEST_RESOURCES
 
 
 class TestFormatterDefaults:
@@ -547,8 +545,7 @@ class TestBsllsFixtureParity:
     def test_matches_bslls_provider_fixture_pairs(
         self, source_name: str, expected_name: str, indent_size: int
     ) -> None:
-        root = Path(os.environ.get("BSLLS_SOURCE_ROOT", ".nosync/bsl-language-server"))
-        root = root / "src/test/resources/providers"
+        root = BSLLS_TEST_RESOURCES / "providers"
         source_path = root / source_name
         expected_path = root / expected_name
         if not source_path.exists() or not expected_path.exists():

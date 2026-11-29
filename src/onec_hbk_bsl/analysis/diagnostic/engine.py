@@ -14,6 +14,7 @@ from bisect import bisect_left
 from collections import OrderedDict
 
 import onec_hbk_bsl.analysis.diagnostics as _diag
+from onec_hbk_bsl.analysis.diagnostic.diagnostic_runtime.rules import UsingServiceTagRule
 from onec_hbk_bsl.analysis.diagnostic.pipeline import AnalysisFrame, PipelineExecutor
 from onec_hbk_bsl.analysis.diagnostic.string_state import build_line_string_states
 from onec_hbk_bsl.analysis.diagnostic.suppression import (
@@ -103,6 +104,9 @@ class DiagnosticEngine:
         reserved_parameter_names_pattern: str = "",
         declared_languages: str = "ru",
         bsl148_loops_executed_at_least_once: bool = True,
+        service_tags: str | None = None,
+        additional_service_tags: str | None = None,
+        excluded_service_tags: str | None = None,
     ) -> None:
         # tree_sitter.Parser is not thread-safe — one BslParser per thread unless a
         # single parser is injected (tests). Required for free-threaded CPython / LSP.
@@ -134,6 +138,9 @@ class DiagnosticEngine:
         self.min_duplicate_uses = min_duplicate_uses
         self.max_module_lines = max_module_lines
         self.bsl148_loops_executed_at_least_once = bsl148_loops_executed_at_least_once
+        self._service_tag_patterns = UsingServiceTagRule.compile_patterns(
+            service_tags, additional_service_tags, excluded_service_tags
+        )
         self.bad_words_find_in_comments = bad_words_find_in_comments
         _bwp = bad_words_pattern.strip()
         try:

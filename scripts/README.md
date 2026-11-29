@@ -117,3 +117,12 @@ CLI как `onec-hbk-bsl check --no-config --format json --select ...`,
 
 Скрипт ищет jar в `--jar`, `BSLLS_JAR`, `.nosync/bsl-language-server/**`,
 затем в локальном пользовательском cache.
+
+Тесты диагностик и форматирования читают фикстуры из одной копии исходников
+BSLLS. Задайте путь к корню репозитория через `BSLLS_SOURCE_ROOT`. По умолчанию
+используется `.tmp/external-fixtures/bsl-language-server`.
+
+```bash
+BSLLS_SOURCE_ROOT=/path/to/bsl-language-server \
+  ./.venv/bin/python -m pytest -q -o addopts='' -m external_bslls
+```

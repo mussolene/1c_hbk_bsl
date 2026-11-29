@@ -37,7 +37,7 @@ def test_bslls_keys_filters_to_selected_rules_and_keeps_ranges(tmp_path: Path) -
     raw = {
         "fileinfos": [
             {
-                "mdoRef": file_path.as_uri(),
+                "mdoRef": "Document.Sample",
                 "path": file_path.as_uri(),
                 "diagnostics": [
                     {

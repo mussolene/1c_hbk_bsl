@@ -217,8 +217,8 @@ def _mapped_file_key(value: str, source_root: Path, workspace: Path) -> str | No
 
 
 def _bslls_file_key(fileinfo: dict, source_root: Path, workspace: Path) -> str | None:
-    for field in ("mdoRef", "path"):
-        value = str(fileinfo.get(field, ""))
+    for field in ("path", "mdoRef"):
+        value = str(fileinfo.get(field) or "")
         if not value:
             continue
         file_key = _mapped_file_key(value, source_root, workspace)

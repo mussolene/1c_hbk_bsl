@@ -9,7 +9,7 @@ from onec_hbk_bsl.analysis.diagnostic.rules.module_structure_rules import (
     is_split_module_fragment,
 )
 from onec_hbk_bsl.analysis.document_snapshot import _parse_sdbl_query_text
-from onec_hbk_bsl.analysis.sdbl_cst import QUERY_METADATA_ROOTS, query_source_uses
+from onec_hbk_bsl.analysis.sdbl_cst import query_source_uses
 
 
 def _diag_module() -> Any:
@@ -357,12 +357,7 @@ def run_bsl234_query_nested_fields_by_dot(
         for match in chain_re.finditer(masked):
             if (line_no, match.start(1)) in source_positions:
                 continue
-            chain = match.group(1)
             trailing = masked[match.end(1) :]
-            if re.match(r"^\s+(?:КАК|AS)\b", trailing, re.IGNORECASE):
-                first = chain.split(".", 1)[0].casefold()
-                if first in QUERY_METADATA_ROOTS:
-                    continue
             if re.match(r"^\s*\(", trailing):
                 continue
             add_diag(line_no, match.start(1), match.end(1))

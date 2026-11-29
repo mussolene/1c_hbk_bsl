@@ -2805,6 +2805,28 @@ class TestBsl209LogicalOrInJoinQuerySection:
 
     @pytest.mark.platform
     @_requires_sdbl
+    def test_bsl209_reports_every_or_in_mixed_field_chain(self, tmp_path: Path) -> None:
+        content = """\
+            Запрос.Текст = "ВЫБРАТЬ T.Ссылка
+            |ИЗ Справочник.Тест КАК T
+            |ЛЕВОЕ СОЕДИНЕНИЕ Справочник.Другой КАК S
+            |ПО T.Ссылка = S.Ссылка
+            |    И (T.Код = 1
+            |        ИЛИ T.Код = 2
+            |        ИЛИ S.Наименование = &Имя)
+            |    И (S.Код = 3
+            |        ИЛИ S.Код = 4)";
+        """
+
+        diags = _check(content, tmp_path, select={"BSL209"})
+
+        assert [(d.line, d.character, d.end_character) for d in diags] == [
+            (6, 9, 12),
+            (7, 9, 12),
+        ]
+
+    @pytest.mark.platform
+    @_requires_sdbl
     def test_bsl209_skips_where_or(self, tmp_path: Path) -> None:
         content = """\
             ТекстЗапроса = "ВЫБРАТЬ
@@ -2817,6 +2839,25 @@ class TestBsl209LogicalOrInJoinQuerySection:
         """
 
         assert "BSL209" not in _codes(_check(content, tmp_path, select={"BSL209"}))
+
+
+# BSL234 — TestBsl234MetadataQualifiedFields
+class TestBsl234MetadataQualifiedFields:
+    @pytest.mark.platform
+    @_requires_sdbl
+    def test_bsl234_checks_metadata_qualified_fields_with_aliases(self, tmp_path: Path) -> None:
+        content = """\
+            Запрос.Текст = "ВЫБРАТЬ Документ.Продажа.Файл.Ссылка КАК Документ,
+            |    Справочник.Тест.Файл.Ссылка КАК Справочник
+            |ИЗ Документ.Продажа.Товары КАК Строки";
+        """
+
+        diags = _check(content, tmp_path, select={"BSL234"})
+
+        assert [(d.line, d.character, d.end_character) for d in diags] == [
+            (1, 24, 52),
+            (2, 5, 32),
+        ]
 
 
 # BSL201 — TestBsl201IncorrectUseLikeInQuery

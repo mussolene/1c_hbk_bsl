@@ -7,17 +7,13 @@ from pathlib import Path
 import pytest
 
 from onec_hbk_bsl.analysis.diagnostics import DiagnosticEngine, Severity
+from tests.diagnostic_test_support import BSLLS_TEST_RESOURCES
 
-_FIXTURE = (
-    Path(__file__).resolve().parent
-    / "fixtures"
-    / "diag_bslls"
-    / "AllFunctionPathMustHaveReturnDiagnostic.bsl"
-)
+_FIXTURE = BSLLS_TEST_RESOURCES / "diagnostics/AllFunctionPathMustHaveReturnDiagnostic.bsl"
 
 
 @pytest.mark.external_bslls
-@pytest.mark.skipif(not _FIXTURE.is_file(), reason="copy from BSLLS diagnostics resources")
+@pytest.mark.skipif(not _FIXTURE.is_file(), reason="set BSLLS_SOURCE_ROOT to a BSLLS checkout")
 def test_bsl148_matches_bslls_default_fixture() -> None:
     engine = DiagnosticEngine(select={"BSL148"})
     diags = [d for d in engine.check_file(str(_FIXTURE)) if d.code == "BSL148"]
@@ -26,7 +22,7 @@ def test_bsl148_matches_bslls_default_fixture() -> None:
 
 
 @pytest.mark.external_bslls
-@pytest.mark.skipif(not _FIXTURE.is_file(), reason="copy from BSLLS diagnostics resources")
+@pytest.mark.skipif(not _FIXTURE.is_file(), reason="set BSLLS_SOURCE_ROOT to a BSLLS checkout")
 def test_bsl148_loops_false_adds_for_loop_case() -> None:
     engine = DiagnosticEngine(
         select={"BSL148"},
