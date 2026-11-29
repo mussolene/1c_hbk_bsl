@@ -45,6 +45,7 @@ jobs:
           ./.venv/bin/python scripts/build_diagnostic_rules_doc.py
           git diff --exit-code -- docs/diagnostic-rules.md docs/rule-contracts
       - name: Python tests with quality artifacts
+        shell: bash
         run: |
           mkdir -p .artifacts
           ./.venv/bin/python -m pytest -q \

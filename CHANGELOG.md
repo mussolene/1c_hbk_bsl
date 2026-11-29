@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.8.59] - 2026-11-29
+## [0.8.60] - 2026-11-29
 
 ### Added
 
@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   когда этот текст передаётся в журнал регистрации.
 - Компаратор BSLLS сопоставляет результаты по пути файла. Релизный CI
   запускает внешние тесты на зафиксированных исходниках BSLLS rc.10.
+- Релизный CI останавливается при ошибке pytest. Тест определения версии
+  явно задаёт переменные окружения ветки.
+
+## [0.8.59] - 2026-11-29
+
+Публикация пакетов отменена на этапе CI. Изменения вошли в 0.8.60.
 
 ## [0.8.58] - 2026-11-28
 
@@ -808,7 +814,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.59...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.60...HEAD
+[0.8.60]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.58...v0.8.60
 [0.8.59]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.58...v0.8.59
 [0.8.58]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.57...v0.8.58
 [0.8.57]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.56...v0.8.57

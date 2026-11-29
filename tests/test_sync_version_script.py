@@ -110,6 +110,7 @@ def test_release_version_ignores_non_tag_branch_ref(monkeypatch) -> None:
 
     monkeypatch.delenv("SETUPTOOLS_SCM_PRETEND_VERSION", raising=False)
     monkeypatch.setenv("GITHUB_REF_NAME", "main")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     monkeypatch.setattr(module, "_version_from_latest_tag", lambda: "4.5.6")
 
     assert module._release_version() == "4.5.6"
