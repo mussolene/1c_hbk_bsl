@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.61] - 2026-11-29
+
+### Added
+
+- MCP выдаёт диагностики в компактном формате с фильтрами по диапазону,
+  серьёзности и коду правила. Курсор продолжает выдачу со следующей страницы.
+
+### Changed
+
+- MCP хранит результаты для следующих страниц в ограниченном кэше.
+  Изменение файла, настроек или индекса делает прежний курсор недействительным.
+
+### Fixed
+
+- Рабочая область MCP управляет жизненным циклом своего SQLite-индекса.
+  Сервер ограничивает параллельное выполнение тяжёлых запросов, а
+  `bsl_status` показывает состояние индекса и остаётся доступным под нагрузкой.
+
 ## [0.8.60] - 2026-11-29
 
 ### Added
@@ -814,7 +832,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.60...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.61...HEAD
+[0.8.61]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.60...v0.8.61
 [0.8.60]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.58...v0.8.60
 [0.8.59]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.58...v0.8.59
 [0.8.58]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.57...v0.8.58
