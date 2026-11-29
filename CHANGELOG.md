@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.62] - 2026-11-29
+
+### Changed
+
+- SQLite-индекс хранит путь каждого исходного файла один раз. Символы и
+  вызовы используют числовой идентификатор файла, поэтому индекс и журнал WAL
+  занимают меньше места.
+- При первом открытии существующего индекса HBK автоматически переносит
+  записи в новую схему и уплотняет базу. Сохраняются символы, вызовы и
+  метаданные.
+
 ## [0.8.61] - 2026-11-29
 
 ### Added
@@ -832,7 +843,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.61...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.62...HEAD
+[0.8.62]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.61...v0.8.62
 [0.8.61]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.60...v0.8.61
 [0.8.60]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.58...v0.8.60
 [0.8.59]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.58...v0.8.59
