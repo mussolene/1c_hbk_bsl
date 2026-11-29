@@ -33,12 +33,14 @@ the analyzer for diagnostics and formatting; do not treat MCP payloads as an alt
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
 import threading
-from collections import OrderedDict
-from functools import wraps
+from contextlib import asynccontextmanager
+from functools import partial, wraps
+from inspect import signature
 from pathlib import Path
 from typing import Annotated, Final
 
@@ -61,9 +63,9 @@ from onec_hbk_bsl.analysis.rename_plan import (
 )
 from onec_hbk_bsl.cli.config import ResolvedConfig, load_config, resolve_config
 from onec_hbk_bsl.indexer.db_path import resolve_index_db_path
-from onec_hbk_bsl.indexer.incremental import IncrementalIndexer
 from onec_hbk_bsl.indexer.metadata_registry import defs_snapshot
 from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
+from onec_hbk_bsl.mcp_bridge.runtime import McpRuntime
 from onec_hbk_bsl.parser.bsl_parser import BslParser
 
 logger = logging.getLogger(__name__)
@@ -78,19 +80,6 @@ MCP_CONTRACT_VERSION = "0.5.0"
 
 _WORKSPACE = str(Path(os.environ.get("WORKSPACE_ROOT", os.getcwd())).resolve())
 _ALLOWED_WORKSPACE_ROOTS: Final[tuple[Path, ...]] = (Path(_WORKSPACE),)
-
-# Resolve DB path: INDEX_DB_PATH env → .git/onec-hbk-bsl_index.sqlite → ~/.cache/onec-hbk-bsl/<hash>/
-_DB_PATH = resolve_index_db_path(_WORKSPACE)
-
-# LRU caches for multi-project runs in a single MCP process.
-_CACHE_LIMIT = int(os.environ.get("MCP_INDEX_CACHE_LIMIT", "4"))
-_cache_lock = threading.RLock()
-_index_cache: OrderedDict[str, SymbolIndex] = OrderedDict()
-_indexer_cache: OrderedDict[str, IncrementalIndexer] = OrderedDict()
-
-# Backward-compatible module-level singletons (used by unit tests).
-_index: SymbolIndex | None = None
-_indexer: IncrementalIndexer | None = None
 
 # tree_sitter.Parser is not thread-safe — one BslParser per thread (free-threading safe).
 _parser_tls = threading.local()
@@ -113,19 +102,6 @@ class WorkspacePathError(ValueError):
                 "path": self.requested_path,
             }
         }
-
-
-def _guard_workspace_access(func):
-    """Convert workspace policy violations into a stable MCP response."""
-
-    @wraps(func)
-    def wrapped(*args, **kwargs):
-        try:
-            return func(*args, **kwargs)
-        except WorkspacePathError as exc:
-            return exc.as_response()
-
-    return wrapped
 
 
 def _is_within(path: Path, root: Path) -> bool:
@@ -180,58 +156,9 @@ def _resolve_mcp_config(
     return resolve_config(load_config(root), **explicit)
 
 
-def _get_index(workspace_root: str | None = None) -> SymbolIndex:
-    ws = _resolve_workspace_root(workspace_root)
-    max_size_bytes = _resolve_mcp_config(workspace_root).index_max_bytes
-    if workspace_root is None:
-        global _index
-        if _index is None:
-            _index = SymbolIndex(db_path=_DB_PATH, max_size_bytes=max_size_bytes)
-        return _index
-
-    db_path = resolve_index_db_path(ws)
-
-    with _cache_lock:
-        existing = _index_cache.get(db_path)
-        if existing is not None:
-            _index_cache.move_to_end(db_path)
-            return existing
-
-        index = SymbolIndex(db_path=db_path, max_size_bytes=max_size_bytes)
-        _index_cache[db_path] = index
-        _index_cache.move_to_end(db_path)
-
-        while len(_index_cache) > _CACHE_LIMIT:
-            _, evicted = _index_cache.popitem(last=False)
-            evicted.close()
-
-        return index
-
-
-def _get_indexer(workspace_root: str | None = None) -> IncrementalIndexer:
-    ws = _resolve_workspace_root(workspace_root)
-    if workspace_root is None:
-        global _indexer
-        if _indexer is None:
-            _indexer = IncrementalIndexer(index=_get_index())
-        return _indexer
-
-    db_path = resolve_index_db_path(ws)
-
-    with _cache_lock:
-        existing = _indexer_cache.get(db_path)
-        if existing is not None:
-            _indexer_cache.move_to_end(db_path)
-            return existing
-
-        indexer = IncrementalIndexer(index=_get_index(ws))
-        _indexer_cache[db_path] = indexer
-        _indexer_cache.move_to_end(db_path)
-
-        while len(_indexer_cache) > _CACHE_LIMIT:
-            _indexer_cache.popitem(last=False)
-
-        return indexer
+def _workspace_db_path(workspace_root: str | None) -> str:
+    path = resolve_index_db_path(_resolve_workspace_root(workspace_root))
+    return path if path == ":memory:" else str(Path(path).resolve())
 
 
 def _get_parser() -> BslParser:
@@ -285,9 +212,68 @@ def _mcp_unused_diagnostics(file_path: str, idx: SymbolIndex) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
+class _McpApp(FastMCP):
+    def __init__(self, runtime: McpRuntime, **kwargs):
+        super().__init__(**kwargs)
+        self._runtime = runtime
+
+    async def run_stdio_async(self) -> None:
+        try:
+            await super().run_stdio_async()
+        finally:
+            await asyncio.to_thread(self._runtime.close)
+
+    def streamable_http_app(self):
+        app = super().streamable_http_app()
+        sdk_lifespan = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def lifespan(asgi_app):
+            try:
+                async with sdk_lifespan(asgi_app) as state:
+                    yield state
+            finally:
+                await asyncio.to_thread(self._runtime.close)
+
+        # The SDK's low-level lifespan is per HTTP session. The pools belong to the ASGI app.
+        app.router.lifespan_context = lifespan
+        return app
+
+
 def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
     """Create and return the FastMCP application with all BSL tools registered."""
-    mcp = FastMCP(
+    runtime = McpRuntime(int(os.environ.get("MCP_INDEX_CACHE_LIMIT", "4")))
+
+    def get_workspace(workspace_root: str | None):
+        return runtime.workspace(
+            _workspace_db_path(workspace_root),
+            lambda: _resolve_mcp_config(workspace_root).index_max_bytes,
+        )
+
+    def workspace_tool(*, heavy: bool = False, writes_index: bool = False):
+        def decorate(fn):
+            bind = signature(fn).bind
+
+            @wraps(fn)
+            async def invoke(*args, **kwargs):
+                try:
+                    write_db = None
+                    if writes_index:
+                        arguments = bind(*args, **kwargs).arguments
+                        workspace = arguments.get("workspace_root") or arguments.get("workspace")
+                        write_db = _workspace_db_path(workspace)
+                    return await runtime.run(
+                        partial(fn, *args, **kwargs), heavy=heavy, write_db=write_db
+                    )
+                except WorkspacePathError as exc:
+                    return exc.as_response()
+
+            return invoke
+
+        return decorate
+
+    mcp = _McpApp(
+        runtime,
         name="onec-hbk-bsl",
         instructions=(
             "BSL (1C Enterprise) static analysis server. "
@@ -345,7 +331,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
     @mcp.tool(
         description="Return current indexing status: counts, size, ready state, and indexing state."
     )
-    @_guard_workspace_access
+    @workspace_tool()
     def bsl_status(
         workspace_root: Annotated[
             str | None, "Workspace root for the index (defaults to server WORKSPACE_ROOT)"
@@ -358,13 +344,14 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Call this first to confirm the index is populated before searching.
         """
         ws = _resolve_workspace_root(workspace_root)
-        index = _get_index(workspace_root)
+        index = get_workspace(workspace_root).index
         stats = index.get_stats()
+        running, pending = runtime.index_activity(index.db_path)
         return {
-            "ready": stats["symbol_count"] > 0,
-            "indexing": False,
-            "reindex_running": False,
-            "reindex_pending": False,
+            "ready": bool(stats["symbol_count"] or stats["indexed_at"]),
+            "indexing": running or pending,
+            "reindex_running": running,
+            "reindex_pending": pending,
             "symbol_count": stats["symbol_count"],
             "file_count": stats["file_count"],
             "call_count": stats["call_count"],
@@ -389,7 +376,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Returns file path, line, signature, and export status."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool()
     def bsl_find_symbol(
         name: Annotated[
             str, "Symbol name to search for (case-insensitive, prefix match supported)"
@@ -416,7 +403,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             Dict with ``count`` and ``symbols`` list, each having:
             name, kind, file_path, line, signature, is_export, doc_comment.
         """
-        rows = _get_index(workspace_root).find_symbol(
+        rows = get_workspace(workspace_root).index.find_symbol(
             name, file_filter=file_filter, limit=limit, fuzzy=fuzzy
         )
         return {
@@ -444,7 +431,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "List all symbols (procedures, functions, variables) defined in a single BSL file."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool()
     def bsl_file_symbols(
         file_path: Annotated[str, "Absolute or workspace-relative path to the .bsl file"],
         workspace_root: Annotated[
@@ -457,7 +444,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Useful for building a quick outline of a module.
         """
         path = _resolve_path(file_path, workspace_root=workspace_root)
-        rows = _get_index(workspace_root).get_file_symbols(path)
+        rows = get_workspace(workspace_root).index.get_file_symbols(path)
         return {
             "file_path": path,
             "count": len(rows),
@@ -489,7 +476,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "pass file_filter to pick one."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True)
     def bsl_callers(
         symbol_name: Annotated[str, "Name of the procedure or function to find callers of"],
         depth: Annotated[int, "How many levels of callers to traverse (default 3)"] = 3,
@@ -512,7 +499,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             file_filter: Restrict definition resolution to a specific owner file.
         """
         graph = build_call_graph(
-            _get_index(workspace_root), symbol_name, depth=depth, file_filter=file_filter
+            get_workspace(workspace_root).index, symbol_name, depth=depth, file_filter=file_filter
         )
         result = {
             "symbol_name": symbol_name,
@@ -541,7 +528,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "pass file_filter to pick one."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True)
     def bsl_callees(
         symbol_name: Annotated[str, "Name of the procedure or function to inspect"],
         depth: Annotated[int, "How many call levels to traverse (default 3)"] = 3,
@@ -564,7 +551,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             file_filter: Restrict definition resolution to a specific owner file.
         """
         graph = build_call_graph(
-            _get_index(workspace_root), symbol_name, depth=depth, file_filter=file_filter
+            get_workspace(workspace_root).index, symbol_name, depth=depth, file_filter=file_filter
         )
         result = {
             "symbol_name": symbol_name,
@@ -590,7 +577,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "when the symbol index is populated."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True)
     def bsl_diagnostics(
         file_path: Annotated[str, "Absolute or workspace-relative path to the .bsl file"],
         workspace_root: Annotated[
@@ -615,7 +602,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         """
         path = _resolve_path(file_path, workspace_root=workspace_root)
         config = _resolve_mcp_config(workspace_root)
-        idx = _get_index(workspace_root)
+        idx = get_workspace(workspace_root).index
         engine = DiagnosticEngine(
             parser=_get_parser(),
             symbol_index=idx,
@@ -642,7 +629,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
     @mcp.tool(
         description="Find the definition location(s) of a BSL symbol by name.",
     )
-    @_guard_workspace_access
+    @workspace_tool()
     def bsl_definition(
         symbol_name: Annotated[str, "Exact symbol name to look up"],
         file_filter: Annotated[
@@ -658,7 +645,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Returns a list of definition locations (file, line, signature).
         Multiple results possible if the name is defined in multiple files.
         """
-        rows = _get_index(workspace_root).find_symbol(
+        rows = get_workspace(workspace_root).index.find_symbol(
             symbol_name, file_filter=file_filter, limit=10
         )
         return {
@@ -688,7 +675,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Accepts BSL### or BSLLS names. Diagnostics include rule_name + code."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True)
     def bsl_check_file(
         file_path: Annotated[str, "Absolute or workspace-relative path to the .bsl file"],
         workspace_root: Annotated[
@@ -730,7 +717,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             select=select,
             ignore=ignore,
         )
-        idx = _get_index(workspace_root)
+        idx = get_workspace(workspace_root).index
         engine = DiagnosticEngine(
             parser=_get_parser(),
             symbol_index=idx,
@@ -794,7 +781,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Use this after editing a file to update the symbol index immediately."
         ),
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True, writes_index=True)
     def bsl_index_file(
         file_path: Annotated[str, "Absolute or workspace-relative path to the .bsl file"],
         workspace_root: Annotated[
@@ -808,7 +795,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         This is a mutating operation — it modifies the SQLite database.
         """
         path = _resolve_path(file_path, workspace_root=workspace_root)
-        result = _get_indexer(workspace_root).index_file(path)
+        result = get_workspace(workspace_root).get_indexer().index_file(path)
         return {
             "file_path": path,
             "symbols_indexed": result.get("symbols", 0),
@@ -826,7 +813,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Searches workspace index first, then built-in platform API."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool()
     def bsl_hover(
         symbol_name: Annotated[str, "Symbol name to look up"],
         workspace_root: Annotated[
@@ -842,7 +829,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         """
         from onec_hbk_bsl.analysis.platform_api import get_platform_api
 
-        index = _get_index(workspace_root)
+        index = get_workspace(workspace_root).index
         syms = index.find_symbol(symbol_name, limit=1)
         if syms:
             s = syms[0]
@@ -894,7 +881,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Combines bsl_definition + bsl_callers into one result."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool()
     def bsl_references(
         symbol_name: Annotated[str, "Symbol name to find all references for"],
         include_definitions: Annotated[bool, "Include definition locations (default True)"] = True,
@@ -907,7 +894,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Return all locations where *symbol_name* appears in the codebase:
         its definition(s) and every call site.
         """
-        index = _get_index(workspace_root)
+        index = get_workspace(workspace_root).index
         definitions = index.find_symbol(symbol_name, limit=10) if include_definitions else []
         callers = index.find_callers(symbol_name, limit=limit)
         return {
@@ -942,7 +929,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Equivalent to get_range_content in mcp-bsl-lsp-bridge."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True)
     def bsl_read_file(
         file_path: Annotated[str, "Absolute or workspace-relative path to the .bsl file"],
         start_line: Annotated[int | None, "First line to return (1-based, inclusive)"] = None,
@@ -991,7 +978,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Combines symbol index search with optional filesystem text scan."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True)
     def bsl_search(
         query: Annotated[str, "Text or regex pattern to search for"],
         search_type: Annotated[
@@ -1018,7 +1005,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         ws = _resolve_workspace_root(workspace_root)
 
         if search_type in ("symbol", "both"):
-            rows = _get_index(workspace_root).find_symbol(
+            rows = get_workspace(workspace_root).index.find_symbol(
                 query, file_filter=file_filter, limit=limit, fuzzy=True
             )
             results["symbols"] = [
@@ -1087,7 +1074,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Returns the formatted text and optionally writes the file."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True)
     def bsl_format(
         file_path: Annotated[str, "Absolute or workspace-relative path to the .bsl file"],
         write: Annotated[bool, "If True, write the formatted content back to the file"] = False,
@@ -1161,7 +1148,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Optionally commit the complete plan transactionally."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True)
     def bsl_rename(
         old_name: Annotated[str, "Current symbol name"],
         new_name: Annotated[str, "New symbol name"],
@@ -1182,7 +1169,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             new_name: Replacement name (must be a valid BSL identifier).
             apply:    Commit the complete plan transactionally.
         """
-        index = _get_index(workspace_root)
+        index = get_workspace(workspace_root).index
         try:
             plan = build_rename_plan(
                 index,
@@ -1210,7 +1197,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "missing newline at EOF). Optionally writes the fixed content to disk."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True)
     def bsl_fix(
         file_path: Annotated[str, "Absolute or workspace-relative path to the .bsl file"],
         write: Annotated[
@@ -1239,7 +1226,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
 
         engine = DiagnosticEngine(
             parser=_get_parser(),
-            symbol_index=_get_index(workspace_root),
+            symbol_index=get_workspace(workspace_root).index,
             select=run_codes,
             ignore=None,
         )
@@ -1286,7 +1273,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "file list, line counts, and quick module metrics."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True)
     def bsl_workspace_scan(
         directory: Annotated[str | None, "Directory to scan (default: WORKSPACE_ROOT)"] = None,
         max_files: Annotated[int, "Maximum files to include in result (default 200)"] = 200,
@@ -1315,7 +1302,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         total_lines = 0
         files_info: list[dict] = []
 
-        index = _get_index(workspace_root)
+        index = get_workspace(workspace_root).index
 
         for bsl_file in bsl_files[:max_files]:
             entry: dict = {
@@ -1358,7 +1345,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "export (with Configuration.xml) is present in the workspace."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool()
     def bsl_meta_object(
         name: Annotated[str, "Technical name of the 1C metadata object (e.g. 'Контрагенты')"],
         kind_filter: Annotated[
@@ -1380,7 +1367,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Returns:
             Dict with object info and list of members.
         """
-        index = _get_index(workspace_root)
+        index = get_workspace(workspace_root).index
         obj_info = index.find_meta_object(name)
         if obj_info is None:
             return {"error": f"Metadata object '{name}' not found. Is 1C config indexed?"}
@@ -1422,7 +1409,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Returns object names, kinds, and synonyms."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool()
     def bsl_meta_collection(
         collection: Annotated[
             str, "Russian name of the collection (e.g. 'Справочники', 'Документы')"
@@ -1444,7 +1431,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         Returns:
             Dict with collection name and list of objects.
         """
-        index = _get_index(workspace_root)
+        index = get_workspace(workspace_root).index
         if not index.has_metadata():
             return {
                 "error": "No metadata indexed. Is a 1C configuration export present in workspace?"
@@ -1473,7 +1460,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
             "Searches for Configuration.xml within the workspace and parses all objects."
         )
     )
-    @_guard_workspace_access
+    @workspace_tool(heavy=True, writes_index=True)
     def bsl_meta_index(
         workspace: Annotated[
             str | None, "Workspace path to index (defaults to server WORKSPACE_ROOT)"
@@ -1497,7 +1484,7 @@ def create_mcp_app(*, host: str = "127.0.0.1", port: int = 8000) -> FastMCP:
         resolved_config_root = (
             _resolve_path(config_root, workspace_root=ws) if config_root is not None else None
         )
-        indexer = _get_indexer(ws)
+        indexer = get_workspace(ws).get_indexer()
         result = indexer.index_metadata(ws, config_root=resolved_config_root)
         if isinstance(result, dict):
             result["metadata_kind_registry"] = defs_snapshot()

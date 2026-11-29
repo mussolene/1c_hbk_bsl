@@ -20,16 +20,35 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _restore_mcp_workspace_policy():
+def _restore_mcp_state(tmp_path, monkeypatch):
     from onec_hbk_bsl.mcp_bridge import server as mcp_module
 
-    original_workspace = mcp_module._WORKSPACE
-    original_allowed_roots = mcp_module._ALLOWED_WORKSPACE_ROOTS
+    runtimes = []
+    init = mcp_module.McpRuntime.__init__
+
+    def create(runtime, *args, **kwargs):
+        init(runtime, *args, **kwargs)
+        runtimes.append(runtime)
+
+    monkeypatch.setattr(mcp_module.McpRuntime, "__init__", create)
+    monkeypatch.setattr(mcp_module, "_WORKSPACE", mcp_module._WORKSPACE)
+    monkeypatch.setattr(mcp_module, "_ALLOWED_WORKSPACE_ROOTS", mcp_module._ALLOWED_WORKSPACE_ROOTS)
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setenv("INDEX_DB_PATH", str(tmp_path / "idx.sqlite"))
+    yield
+    for runtime in runtimes:
+        runtime.close()
+
+
+@pytest.fixture
+def seed_index(tmp_path):
+    from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
+
+    index = SymbolIndex(db_path=str(tmp_path / "idx.sqlite"))
     try:
-        yield
+        yield index
     finally:
-        mcp_module._WORKSPACE = original_workspace
-        mcp_module._ALLOWED_WORKSPACE_ROOTS = original_allowed_roots
+        index.close()
 
 
 def _make_bsl(tmp_path: Path, name: str, content: str) -> str:
@@ -77,6 +96,57 @@ class TestCreateMcpApp:
             "span_policy": "exact_semantic",
         }
 
+    def test_streamable_http_keeps_the_index_until_app_shutdown(self, tmp_path: Path) -> None:
+        from starlette.testclient import TestClient
+
+        server = _make_app(tmp_path)
+        with TestClient(server.streamable_http_app(), base_url="http://127.0.0.1:8000") as client:
+            for _ in range(2):
+                headers = {"accept": "application/json, text/event-stream"}
+                init = client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1"},
+                        },
+                    },
+                )
+                assert init.status_code == 200, init.text
+                headers["mcp-session-id"] = init.headers["mcp-session-id"]
+                headers["mcp-protocol-version"] = "2025-06-18"
+                ready = client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                )
+                assert ready.status_code == 202
+                status = client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "bsl_status", "arguments": {}},
+                    },
+                )
+                assert status.status_code == 200, status.text
+                (message,) = [
+                    json.loads(line[6:])
+                    for line in status.text.splitlines()
+                    if line.startswith("data: ")
+                ]
+                assert not message["result"].get("isError"), message
+                assert client.delete("/mcp", headers=headers).status_code == 200
+                assert len(server._runtime._workspaces) == 1
+        assert not server._runtime._workspaces
+
 
 # ---------------------------------------------------------------------------
 # Individual tool tests using in-memory index
@@ -85,23 +155,9 @@ class TestCreateMcpApp:
 
 class TestBslStatusTool:
     def test_status_returns_dict_with_expected_keys(self, tmp_path: Path) -> None:
-        from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
-        from onec_hbk_bsl.mcp_bridge import server as mcp_module
-
-        db = str(tmp_path / "idx.sqlite")
-        # Override the module-level index singleton
-        original_index = mcp_module._index
-        original_db = mcp_module._DB_PATH
-        try:
-            mcp_module._DB_PATH = db
-            mcp_module._index = SymbolIndex(db_path=db)
-            # Just verify the module-level helpers work
-            stats = mcp_module._get_index().get_stats()
-            assert "symbol_count" in stats
-            assert "file_count" in stats
-        finally:
-            mcp_module._index = original_index
-            mcp_module._DB_PATH = original_db
+        result = _call_tool(_make_app(tmp_path), "bsl_status")
+        assert result["symbol_count"] == result["file_count"] == 0
+        assert not result["ready"]
 
     def test_status_includes_index_size_and_contract_fields(self, tmp_path: Path) -> None:
         f = _make_bsl(tmp_path, "demo.bsl", "Процедура Тест()\nКонецПроцедуры\n")
@@ -121,20 +177,9 @@ class TestBslStatusTool:
 
 class TestBslListRulesTool:
     def test_list_rules_returns_all_rules(self, tmp_path: Path) -> None:
-        from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
-        from onec_hbk_bsl.mcp_bridge import server as mcp_module
-
-        db = str(tmp_path / "idx.sqlite")
-        original_index = mcp_module._index
-        try:
-            mcp_module._index = SymbolIndex(db_path=db)
-            # Create app and get the closure for bsl_list_rules
-            # We test via the module-level RULE_METADATA directly
-            from onec_hbk_bsl.analysis.diagnostics import RULE_METADATA
-
-            assert len(RULE_METADATA) >= 67
-        finally:
-            mcp_module._index = original_index
+        result = _call_tool(_make_app(tmp_path), "bsl_list_rules")
+        assert result["count"] == len(result["rules"])
+        assert result["count"] >= 67
 
     def test_list_rules_tag_filter(self) -> None:
         from onec_hbk_bsl.analysis.diagnostics import RULE_METADATA
@@ -197,7 +242,6 @@ class TestBslCheckFileTool:
             _diagnostics_engine_from_config,
             _resolve_workspace_config,
         )
-        from onec_hbk_bsl.mcp_bridge import server as mcp_module
 
         monkeypatch.delenv("BSL_SELECT", raising=False)
         monkeypatch.delenv("BSL_IGNORE", raising=False)
@@ -222,7 +266,6 @@ class TestBslCheckFileTool:
         finally:
             index.close()
 
-        monkeypatch.setattr(mcp_module, "_index", None)
         mcp_result = _tool_fns(_make_app(tmp_path))["bsl_check_file"].fn(
             file_path=bsl_path,
             workspace_root=str(tmp_path),
@@ -328,6 +371,80 @@ def _tool_fns(app):
         )
         for tool in asyncio.run(app.list_tools())
     }
+
+
+def test_fast_tools_remain_available_and_status_tracks_queued_index_writes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import asyncio
+    import threading
+
+    from onec_hbk_bsl.analysis.diagnostics import DiagnosticEngine
+    from onec_hbk_bsl.indexer.incremental import IncrementalIndexer
+
+    path = _make_bsl(tmp_path, "a.bsl", "Процедура Тест()\nКонецПроцедуры\n")
+    started = threading.Event()
+    release = threading.Event()
+    real_index_file = IncrementalIndexer.index_file
+
+    def wait_for_release():
+        started.set()
+        assert release.wait(5)
+
+    def slow_diagnostics(_engine, _path):
+        wait_for_release()
+        return []
+
+    def slow_index(indexer, file_path):
+        wait_for_release()
+        return real_index_file(indexer, file_path)
+
+    monkeypatch.setattr(DiagnosticEngine, "check_file", slow_diagnostics)
+    monkeypatch.setattr(IncrementalIndexer, "index_file", slow_index)
+    app = _make_app(tmp_path)
+
+    async def call(tool_name, **kwargs):
+        result = await asyncio.wait_for(app.call_tool(tool_name, kwargs), 2)
+        return json.loads(result[0].text)
+
+    async def scenario():
+        path_args = {"file_path": path}
+        lint = asyncio.create_task(call("bsl_check_file", **path_args))
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            assert not (await call("bsl_status"))["indexing"]
+            assert (await call("bsl_find_symbol", name="Тест"))["count"] == 0
+            assert not lint.done()
+        finally:
+            release.set()
+        assert (await lint)["count"] == 0
+
+        started.clear()
+        release.clear()
+        write = asyncio.create_task(call("bsl_index_file", **path_args))
+        queued = None
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            queued = asyncio.create_task(call("bsl_index_file", **path_args))
+            for _ in range(20):
+                status = await call("bsl_status", workspace_root=str(tmp_path))
+                if status["reindex_pending"]:
+                    break
+            assert status["indexing"] and status["reindex_running"] and status["reindex_pending"]
+            queued.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await queued
+            status = await call("bsl_status")
+            assert status["reindex_running"] and not status["reindex_pending"]
+        finally:
+            release.set()
+            if queued is not None and not queued.done():
+                queued.cancel()
+        assert (await write)["symbols_indexed"] == 1
+        status = await call("bsl_status")
+        assert status["ready"] and not status["indexing"]
+
+    asyncio.run(scenario())
 
 
 class TestMcpWorkspacePathPolicy:
@@ -440,8 +557,9 @@ class TestMcpWorkspacePathPolicy:
         assert outside.read_text(encoding="utf-8") == original
         assert outside.stat().st_mtime_ns == before_mtime
 
-    def test_rename_rejects_outside_path_from_index_without_writing(self, tmp_path: Path) -> None:
-        from onec_hbk_bsl.mcp_bridge import server as mcp_module
+    def test_rename_rejects_outside_path_from_index_without_writing(
+        self, tmp_path: Path, seed_index
+    ) -> None:
 
         (tmp_path / ".git").mkdir()
         outside = tmp_path.parent / f"{tmp_path.name}-outside.bsl"
@@ -450,7 +568,7 @@ class TestMcpWorkspacePathPolicy:
         before_mtime = outside.stat().st_mtime_ns
 
         tools = _tool_fns(_make_app(tmp_path))
-        index = mcp_module._get_index(str(tmp_path))
+        index = seed_index
         index.upsert_file(
             str(outside),
             [
@@ -661,8 +779,9 @@ class TestBslRename:
         result = tools["bsl_rename"].fn(old_name="Тест", new_name="123invalid", apply=False)
         assert "error" in result
 
-    def test_rename_apply_changes_only_exact_semantic_spans(self, tmp_path: Path) -> None:
-        from onec_hbk_bsl.mcp_bridge import server as mcp_module
+    def test_rename_apply_changes_only_exact_semantic_spans(
+        self, tmp_path: Path, seed_index
+    ) -> None:
 
         source = tmp_path / "rename.bsl"
         source.write_text(
@@ -677,7 +796,7 @@ class TestBslRename:
             encoding="utf-8",
         )
         tools = _tool_fns(_make_app(tmp_path))
-        index = mcp_module._get_index(str(tmp_path))
+        index = seed_index
         index.upsert_file(
             str(source),
             [
@@ -723,8 +842,9 @@ class TestBslRename:
             "КонецПроцедуры\n"
         )
 
-    def test_rename_preview_is_deterministic_and_read_only(self, tmp_path: Path) -> None:
-        from onec_hbk_bsl.mcp_bridge import server as mcp_module
+    def test_rename_preview_is_deterministic_and_read_only(
+        self, tmp_path: Path, seed_index
+    ) -> None:
 
         source = tmp_path / "preview.bsl"
         source.write_text(
@@ -735,7 +855,7 @@ class TestBslRename:
         before_mtime = source.stat().st_mtime_ns
 
         tools = _tool_fns(_make_app(tmp_path))
-        index = mcp_module._get_index(str(tmp_path))
+        index = seed_index
         index.upsert_file(
             str(source),
             [
@@ -785,8 +905,7 @@ class TestBslRename:
         assert source.read_bytes() == before_bytes
         assert source.stat().st_mtime_ns == before_mtime
 
-    def test_rename_allows_case_only_canonicalization(self, tmp_path: Path) -> None:
-        from onec_hbk_bsl.mcp_bridge import server as mcp_module
+    def test_rename_allows_case_only_canonicalization(self, tmp_path: Path, seed_index) -> None:
 
         source = tmp_path / "case.bsl"
         source.write_text(
@@ -794,7 +913,7 @@ class TestBslRename:
             encoding="utf-8",
         )
         tools = _tool_fns(_make_app(tmp_path))
-        index = mcp_module._get_index(str(tmp_path))
+        index = seed_index
         index.upsert_file(
             str(source),
             [
@@ -856,17 +975,17 @@ class TestBslRename:
     def test_rename_refuses_unsafe_plan_before_write(
         self,
         tmp_path: Path,
+        seed_index,
         extra_source: str,
         index_mutation: str,
         expected_code: str,
     ) -> None:
-        from onec_hbk_bsl.mcp_bridge import server as mcp_module
 
         source = tmp_path / "unsafe.bsl"
         source.write_text(extra_source, encoding="utf-8")
         before = source.read_bytes()
         tools = _tool_fns(_make_app(tmp_path))
-        index = mcp_module._get_index(str(tmp_path))
+        index = seed_index
         symbols = [
             {
                 "name": "СтароеИмя",
@@ -917,10 +1036,9 @@ class TestBslRename:
         assert source.read_bytes() == before
 
     def test_rename_rolls_back_all_files_when_second_replace_fails(
-        self, tmp_path: Path, monkeypatch
+        self, tmp_path: Path, monkeypatch, seed_index
     ) -> None:
         from onec_hbk_bsl.analysis import rename_plan
-        from onec_hbk_bsl.mcp_bridge import server as mcp_module
 
         definition = tmp_path / "a_definition.bsl"
         caller = tmp_path / "b_caller.bsl"
@@ -929,7 +1047,7 @@ class TestBslRename:
         before = {path: path.read_bytes() for path in (definition, caller)}
 
         tools = _tool_fns(_make_app(tmp_path))
-        index = mcp_module._get_index(str(tmp_path))
+        index = seed_index
         index.upsert_file(
             str(definition),
             [
@@ -1033,11 +1151,12 @@ class TestBslRename:
         assert exc_info.value.code == "stale_content"
         assert source.read_text(encoding="utf-8") == changed
 
-    def test_rename_refuses_multiple_same_name_definitions(self, tmp_path: Path) -> None:
-        from onec_hbk_bsl.mcp_bridge import server as mcp_module
+    def test_rename_refuses_multiple_same_name_definitions(
+        self, tmp_path: Path, seed_index
+    ) -> None:
 
         tools = _tool_fns(_make_app(tmp_path))
-        index = mcp_module._get_index(str(tmp_path))
+        index = seed_index
         sources = [tmp_path / "first.bsl", tmp_path / "second.bsl"]
         for source in sources:
             source.write_text("Процедура СтароеИмя()\nКонецПроцедуры\n", encoding="utf-8")
@@ -1208,6 +1327,31 @@ class TestBslWorkspaceScan:
 
 
 class TestMcpMultiProject:
+    def test_eviction_keeps_an_active_index_and_never_reuses_its_indexer(
+        self, tmp_path: Path
+    ) -> None:
+        from onec_hbk_bsl.mcp_bridge.runtime import McpRuntime
+
+        a, b = (str(tmp_path / name) for name in ("a.sqlite", "b.sqlite"))
+        runtime = McpRuntime(cache_limit=1)
+        try:
+            with runtime.lease(a, lambda: 0) as first:
+                old_indexer = first.get_indexer()
+                connection = first.index._conn()
+                with runtime.lease(b, lambda: 0):
+                    assert connection.execute("SELECT 1").fetchone()[0] == 1
+                assert connection.execute("SELECT 1").fetchone()[0] == 1
+            with runtime.lease(b, lambda: 0) as second:
+                assert first.index._is_closed(connection)
+                assert second.get_indexer().index is second.index
+            with runtime.lease(a, lambda: 0) as reopened:
+                assert reopened.index is not first.index
+                assert reopened.get_indexer() is not old_indexer
+                assert reopened.get_indexer().index is reopened.index
+                assert first.index._is_closed(connection)
+        finally:
+            runtime.close()
+
     def test_multi_project_index_isolation_by_workspace_root(
         self, tmp_path: Path, monkeypatch
     ) -> None:

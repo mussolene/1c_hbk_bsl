@@ -127,6 +127,11 @@ inlay hints и semantic tokens. Обычно его запускает
 план переименования в пределах указанного workspace. Запускайте его только для
 доверенных локальных клиентов.
 
+`bsl_status` показывает выполняющиеся и ожидающие операции индексации этого
+MCP-сервера. Тяжёлые операции выполняются по одной, с отдельной очередью для
+быстрых запросов. `MCP_INDEX_CACHE_LIMIT` задаёт число индексов, которые сервер
+держит в кэше между запросами (по умолчанию 4).
+
 ## Поддерживаемые входы
 
 - исходные файлы `.bsl` и `.os`;
@@ -212,6 +217,11 @@ and semantic tokens. It is normally started by the
 
 The local MCP server exposes diagnostics, navigation, and safe rename plans to
 agents within the configured workspace. Use it only with trusted local clients.
+
+`bsl_status` reports running and queued indexing operations on this MCP server.
+Expensive operations run one at a time, with a separate queue for short requests.
+`MCP_INDEX_CACHE_LIMIT` sets how many indexes the server keeps cached between
+requests (default 4).
 
 ## Supported inputs
 
