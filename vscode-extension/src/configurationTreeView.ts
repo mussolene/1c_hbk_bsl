@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import * as vscode from "vscode";
 import { ConfigurationFiles, ConfigurationNode, loadConfigurationTree, ModuleKind } from "./configurationTreeModel";
 
@@ -54,26 +55,6 @@ const icons = {
   file: "file",
 } satisfies Record<ConfigurationNode["kind"], string>;
 
-const metadataIcons = new Map([
-  ["Common", "layers"], ["Subsystem", "symbol-namespace"], ["CommonModule", "code"],
-  ["Role", "shield"], ["Language", "globe"], ["CommonPicture", "file-media"],
-  ["Catalog", "book"], ["Document", "file-text"], ["DocumentJournal", "notebook"],
-  ["Constant", "symbol-constant"], ["Enum", "symbol-enum"], ["EnumValue", "symbol-enum-member"],
-  ["Report", "graph"], ["DataProcessor", "gear"], ["BusinessProcess", "git-merge"], ["Task", "tasklist"],
-  ["TabularSection", "table"], ["Table", "table"], ["DimensionTable", "table"], ["Column", "list-flat"],
-  ["Attribute", "symbol-field"], ["AddressingAttribute", "symbol-key"], ["Dimension", "symbol-ruler"],
-  ["CalculationRegisterDimension", "symbol-variable"], ["Resource", "symbol-number"],
-  ["AccountingFlag", "checklist"], ["ExtDimensionAccountingFlag", "checklist"],
-  ["CalculationRegister", "symbol-numeric"], ["Recalculation", "sync"],
-  ["InformationRegister", "database"], ["AccountingRegister", "database"], ["AccumulationRegister", "database"],
-  ["ChartOfAccounts", "list-tree"], ["ChartOfCalculationTypes", "list-tree"],
-  ["Form", "window"], ["CommonForm", "window"], ["Template", "layout"], ["CommonTemplate", "layout"],
-  ["Command", "terminal"], ["CommonCommand", "terminal"], ["ScheduledJob", "calendar"],
-  ["HTTPService", "globe"], ["WebService", "globe"], ["WebSocketClient", "plug"], ["WSReference", "link"],
-  ["URLTemplate", "link"], ["Method", "symbol-method"], ["Operation", "symbol-method"],
-  ["Parameter", "symbol-parameter"], ["Interface", "layout"], ["ExternalDataSource", "server"],
-]);
-
 class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>, vscode.Disposable {
   private readonly change = new vscode.EventEmitter<void>();
   private watchers: vscode.Disposable[] = [];
@@ -83,7 +64,16 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
   private rootsChanged = false;
   readonly onDidChangeTreeData = this.change.event;
 
-  constructor(private readonly logError: (message: string) => void) {}
+  private readonly designerIcons = new Map<string, vscode.Uri>();
+
+  constructor(extensionUri: vscode.Uri, private readonly logError: (message: string) => void) {
+    const directory = vscode.Uri.joinPath(extensionUri, "media", "configuration-tree");
+    for (const entry of readdirSync(directory.fsPath, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".png")) {
+        this.designerIcons.set(entry.name.slice(0, -4), vscode.Uri.joinPath(directory, entry.name));
+      }
+    }
+  }
 
   setVisible(visible: boolean): void {
     this.stopWatching();
@@ -162,7 +152,8 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
       : vscode.TreeItemCollapsibleState.None);
     item.id = `${root.toString()}#${node.key}`;
     item.description = node.description;
-    item.iconPath = new vscode.ThemeIcon(metadataIcons.get(node.icon ?? node.metadataKind ?? "") ?? icons[node.kind]);
+    const icon = node.icon ?? node.metadataKind ?? (node.kind === "binaryForm" ? "Form" : node.kind);
+    item.iconPath = this.designerIcons.get(icon) ?? new vscode.ThemeIcon(icons[node.kind]);
     if ((node.kind === "configuration" || node.kind === "extension") && this.knownRoots.length > 1) {
       item.description = `${node.description} · ${vscode.workspace.asRelativePath(root, true) || "/"}`;
     }
@@ -227,7 +218,7 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
 }
 
 export function registerConfigurationTree(context: vscode.ExtensionContext, logError: (message: string) => void): void {
-  const provider = new ConfigurationTreeProvider(logError);
+  const provider = new ConfigurationTreeProvider(context.extensionUri, logError);
   const view = vscode.window.createTreeView(viewId, { treeDataProvider: provider });
   const markers = vscode.workspace.createFileSystemWatcher(configurationMarker);
   const refresh = (): Promise<void> => provider.refresh().catch((error) => logError(String(error)));

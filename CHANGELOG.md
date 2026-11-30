@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.66] - 2026-11-30
+
+### Fixed
+
+- Дерево конфигураций использует оригинальные значки Конфигуратора для
+  корней и типов метаданных, для которых есть соответствующий ресурс.
+
 ## [0.8.65] - 2026-11-30
 
 ### Added
@@ -889,7 +896,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.65...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.66...HEAD
+[0.8.66]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.65...v0.8.66
 [0.8.65]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.64...v0.8.65
 [0.8.64]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.63...v0.8.64
 [0.8.63]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.62...v0.8.63

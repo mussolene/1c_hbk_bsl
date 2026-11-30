@@ -579,13 +579,23 @@ def verify_artifacts(artifacts_dir: Path, version: str, output_dir: Path) -> lis
         if len(api_json) < 50:
             raise ValueError("core wheel does not contain the platform API resources")
 
+    extension_root = ROOT / "vscode-extension"
+    icon_dir = extension_root / "media" / "configuration-tree"
+    designer_icons = {
+        f"extension/{icon.relative_to(extension_root).as_posix()}": icon.read_bytes()
+        for icon in icon_dir.glob("*.png")
+    }
+    for root_icon in ("configuration.png", "extension.png"):
+        if f"extension/media/configuration-tree/{root_icon}" not in designer_icons:
+            raise ValueError(f"missing configuration tree root icon: {root_icon}")
+
     for target in TARGETS:
         name = f"onec-hbk-bsl-{version}-{target}.vsix"
         with zipfile.ZipFile(artifacts[name]) as archive:
             manifest = json.loads(archive.read("extension/package.json"))
             if manifest.get("version") != version:
                 raise ValueError(f"{name} manifest version mismatch")
-            required = {"extension/out/extension.js"}
+            required = {"extension/out/extension.js", *designer_icons}
             binary = (
                 "extension/bin/onec-hbk-bsl.exe"
                 if target == "win32-x64"
@@ -595,6 +605,9 @@ def verify_artifacts(artifacts_dir: Path, version: str, output_dir: Path) -> lis
             absent = required - set(archive.namelist())
             if absent:
                 raise ValueError(f"{name} is missing: {', '.join(sorted(absent))}")
+            for icon, contents in designer_icons.items():
+                if archive.read(icon) != contents:
+                    raise ValueError(f"{name} configuration tree icon mismatch: {icon}")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     release_assets: list[Path] = []
