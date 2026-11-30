@@ -8,11 +8,33 @@ jobs:
     environment: release
     timeout-minutes: 5
     steps:
-      - name: Copy publishing credential to pie-vscode
+      - name: Prepare encryption runtime
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pat-transfer-$GITHUB_RUN_ID"
+          "$RUNNER_TEMP/pat-transfer-$GITHUB_RUN_ID/bin/python" -m pip install --disable-pip-version-check PyNaCl==1.6.0
+      - name: Encrypt publishing credential for pie-vscode
         shell: bash
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          TARGET_PUBLIC_KEY: kYN78gkmpvIWUzyEnRBaSUo68tGyScJ3S8r1FWr0jyk=
+          TARGET_KEY_ID: 3380204578043523366
         run: |
           set +x
-          test -n "$VSCE_PAT"
-          printf '%s' "$VSCE_PAT" | gh secret set VSCE_TOKEN --repo mussolene/pie-vscode-ext
+          "$RUNNER_TEMP/pat-transfer-$GITHUB_RUN_ID/bin/python" - <<'PYTHON'
+          import os, base64, json
+          from pathlib import Path
+          from nacl.public import PublicKey, SealedBox
+          token = os.environ['VSCE_PAT']
+          assert token, 'Source publishing secret is empty'
+          ciphertext = SealedBox(PublicKey(base64.b64decode(os.environ['TARGET_PUBLIC_KEY']))).encrypt(token.encode())
+          path = Path(os.environ['RUNNER_TEMP']) / ('marketplace-pat-sealed-' + os.environ['GITHUB_RUN_ID'] + '.json')
+          fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+          with os.fdopen(fd, 'w') as output:
+              json.dump({'key_id': os.environ['TARGET_KEY_ID'], 'encrypted_value': base64.b64encode(ciphertext).decode()}, output)
+          print('Publishing credential encrypted for the destination repository')
+          PYTHON
+      - name: Remove encryption runtime
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/pat-transfer-$GITHUB_RUN_ID"
