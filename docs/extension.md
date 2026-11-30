@@ -37,8 +37,11 @@ Windows x64.
 **Конфигурация** или **Расширение**. Если выгрузок несколько, рядом с названиями
 видны пути. Порядок объектов берётся из `Configuration.xml`, а состав веток
 зависит от типа объекта. Из дерева можно открыть XML метаданных, форму,
-модуль объекта, модуль менеджера или модуль формы. Для обычной формы доступен
-выгруженный `Form.bin`. Дерево работает до запуска сервера BSL.
+модуль объекта, модуль менеджера или модуль формы. У обычной формы команда
+**Открыть модуль формы** открывает отдельный `Ext/module.bsl`, если он есть.
+В выгрузке с `Form.bin` редактор открывает встроенный BSL и при сохранении
+записывает его в контейнер. Если `Form.bin` изменился после открытия, редактор
+отклоняет сохранение. Дерево работает до запуска сервера BSL.
 
 ### Сравнение и объединение управляемых форм
 
@@ -180,8 +183,10 @@ Each configuration or extension appears as a separate root. Paths are shown
 when there are several exports. Objects follow the order in
 `Configuration.xml`, and branches depend on the object type. Open metadata
 XML, forms, object modules, manager modules, and form modules from the tree.
-Ordinary forms expose the exported `Form.bin`. The tree is available before
-the BSL server starts.
+For ordinary forms, **Открыть модуль формы** opens an existing `Ext/module.bsl`
+directly. For a `Form.bin` export, it opens the embedded BSL and writes it back
+to the container on save. Saving is rejected if the container changed since
+opening. The tree is available before the BSL server starts.
 
 ### Comparing and merging managed forms
 

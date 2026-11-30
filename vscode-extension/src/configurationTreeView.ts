@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import * as vscode from "vscode";
 import { ConfigurationFiles, ConfigurationNode, loadConfigurationTree, ModuleKind } from "./configurationTreeModel";
 import { openManagedFormComparison, protectManagedFormMerges } from "./managedFormComparison";
+import { openOrdinaryFormModule, registerOrdinaryFormModuleEditor } from "./ordinaryFormModuleEditor";
 
 import { CONFIGURATION_TREE_COMMANDS as commands } from "./extensionContract";
 const viewId = "onecHbkBsl.configurationTree";
@@ -174,6 +175,8 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
         if (node.file.endsWith("/Ext/Form.xml")) item.contextValue = "onecManagedFormXml";
         item.command = node.kind === "binaryForm"
           ? { command: commands.openBinaryForm, title: "Обычная форма 1С", arguments: [element] }
+          : node.kind === "module" && node.file.endsWith("/Form.bin")
+          ? { command: commands.openFormModule, title: "Открыть модуль формы", arguments: [element] }
           : { command: "vscode.open", title: "Открыть файл", arguments: [item.resourceUri] };
       }
     }
@@ -224,6 +227,7 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
 }
 
 export function registerConfigurationTree(context: vscode.ExtensionContext, logError: (message: string) => void): void {
+  registerOrdinaryFormModuleEditor(context);
   const provider = new ConfigurationTreeProvider(context.extensionUri, logError);
   const view = vscode.window.createTreeView(viewId, { treeDataProvider: provider });
   const markers = vscode.workspace.createFileSystemWatcher(configurationMarker);
@@ -231,17 +235,19 @@ export function registerConfigurationTree(context: vscode.ExtensionContext, logE
   const onMarkerChange = (): void => provider.scheduleRefresh(true);
 
   const openModule = async (kind: ModuleKind, element?: TreeElement): Promise<void> => {
-    if (!element?.node.moduleFile) {
+    if (!element) {
       return;
     }
     try {
-      const file = await element.node.moduleFile(kind);
-      if (file) {
-        await vscode.commands.executeCommand("vscode.open", vscode.Uri.joinPath(element.root, file));
+      const { node, root } = element;
+      const file = kind === "FormModule" && node.kind === "module" && node.file?.endsWith("/Form.bin")
+        ? node.file : await node.moduleFile?.(kind);
+      if (kind === "FormModule" && file?.endsWith("/Form.bin")) {
+        await openOrdinaryFormModule(vscode.Uri.joinPath(root, file));
+      } else if (file) {
+        await vscode.commands.executeCommand("vscode.open", vscode.Uri.joinPath(root, file));
       } else if (kind === "FormModule") {
-        await vscode.window.showInformationMessage(
-          "В выгрузке этой формы нет отдельного Module.bsl. Для двоичной формы используйте Конфигуратор или извлеките модуль из Form.bin.",
-        );
+        await vscode.window.showInformationMessage("Модуль формы отсутствует в выгрузке.");
       } else {
         const label = kind === "ObjectModule" ? "Модуль объекта" : "Модуль менеджера";
         await vscode.window.showInformationMessage(`${label} отсутствует в выгрузке ${element.node.label}.`);

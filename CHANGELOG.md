@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.68] - 2026-11-30
+
+### Added
+
+- Из дерева конфигураций и расширений можно открыть и редактировать модуль
+  обычной формы из `Form.bin`. Сохранение обновляет поток модуля и сохраняет
+  поток формы. Если контейнер изменился на диске, запись отклоняется.
+
+### Fixed
+
+- Команда открытия модуля формы находит отдельный `Ext/module.bsl`
+  в раздельных выгрузках обычных форм.
+
 ## [0.8.67] - 2026-11-30
 
 ### Added
@@ -906,7 +919,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.67...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.68...HEAD
+[0.8.68]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.67...v0.8.68
 [0.8.67]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.66...v0.8.67
 [0.8.66]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.65...v0.8.66
 [0.8.65]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.64...v0.8.65

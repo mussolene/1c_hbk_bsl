@@ -332,17 +332,33 @@ class ConfigurationTree {
           if (isForm !== (moduleKind === "FormModule")) {
             return undefined;
           }
-          const moduleDirectory = isForm ? path.join(ext, "Form") : ext;
-          const name = isForm ? "Module.bsl" : `${moduleKind}.bsl`;
-          const entries = await this.files.readDirectory(moduleDirectory);
-          return entries.some((entry) => !entry.directory && entry.name === name)
-            ? path.join(moduleDirectory, name) : undefined;
+          const entries = await this.files.readDirectory(ext);
+          if (!isForm) {
+            const name = `${moduleKind}.bsl`;
+            return entries.some((entry) => !entry.directory && entry.name === name) ? path.join(ext, name) : undefined;
+          }
+          const split = entries.find(({ name, directory }) => !directory && name.toLowerCase() === "module.bsl");
+          if (split) return path.join(ext, split.name);
+          const formDirectory = path.join(ext, "Form");
+          if (entries.some(({ name, directory }) => directory && name === "Form")) {
+            const nested = (await this.files.readDirectory(formDirectory))
+              .find(({ name, directory }) => !directory && name.toLowerCase() === "module.bsl");
+            if (nested) return path.join(formDirectory, nested.name);
+          }
+          return entries.some(({ name, directory }) => !directory && name === "Form.bin")
+            ? path.join(ext, "Form.bin") : undefined;
         } : undefined,
       children: async () => {
         const [payload, resources] = await Promise.all([
           this.readMetadata(xmlPath),
           this.resources(ext, kind),
         ]);
+        const binary = resources.find(({ file }) => file === path.join(ext, "Form.bin"));
+        const hasSourceModule = resources.some(({ file, kind }) =>
+          kind === "module" && file && path.basename(file).toLowerCase() === "module.bsl");
+        if (isForm && binary?.file && !hasSourceModule) {
+          resources.unshift({ ...file(binary.file, "Модуль формы", true), key: `${binary.key}/module` });
+        }
         return [
           ...(payload?.tag === kind ? this.groups(payload, directory, key) : []),
           ...resources,
@@ -373,7 +389,7 @@ class ConfigurationTree {
       if (inForm && entry.name === "Form.bin") {
         return [{ ...file(resource, "Обычная форма"), description: entry.name, kind: "binaryForm" }];
       }
-      const label = name === "Module" && inForm ? fileLabels.get("FormModule")
+      const label = name.toLowerCase() === "module" && ext === ".bsl" && inForm ? fileLabels.get("FormModule")
         : (name === "Form" || name === "Template") ? entry.name
         : fileLabels.get(name);
       return [file(resource, label ?? entry.name, isModule)];

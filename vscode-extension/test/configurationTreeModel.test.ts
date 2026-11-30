@@ -43,17 +43,19 @@ test("builds lazy branches in Designer order, with module actions and both form 
   const managerPath = "Catalogs/Тест/Ext/ManagerModule.bsl";
   const objectPath = "Catalogs/Тест/Ext/ObjectModule.bsl";
   const ordinaryPath = "Catalogs/Тест/Forms/Обычная/Ext/Form.bin";
+  const splitPath = "Catalogs/Тест/Forms/Раздельная/Ext/module.bsl";
+  const splitBinary = "Catalogs/Тест/Forms/Раздельная/Ext/Form.bin";
   const managedPath = "Catalogs/Тест/Forms/Управляемая/Ext/Form.xml";
   const formModule = "Catalogs/Тест/Forms/Управляемая/Ext/Form/Module.bsl";
   const { files, reads } = exportFiles({
     "Configuration.xml": xml("Configuration", "<Name>Основа</Name><ConfigurationExtensionCompatibilityMode>Version8_5_1</ConfigurationExtensionCompatibilityMode>",
       "<Sequence>Отгрузка</Sequence><Document>Продажа</Document><CommonModule>Сервер</CommonModule><Catalog>Тест</Catalog><Catalog>А</Catalog>"),
     "Catalogs/Тест.xml": xml("Catalog", "<Name>Тест</Name>", `
-      <Form>Обычная</Form><Form>Управляемая</Form>
+      <Form>Обычная</Form><Form>Раздельная</Form><Form>Управляемая</Form>
       <TabularSection><Properties><Name>Товары</Name></Properties><ChildObjects>
         <Attribute><Properties><Name>Код</Name></Properties></Attribute>
       </ChildObjects></TabularSection>`),
-  }, [managerPath, objectPath, ordinaryPath, managedPath, formModule]);
+  }, [managerPath, objectPath, ordinaryPath, splitPath, splitBinary, managedPath, formModule]);
 
   const root = await loadConfigurationTree(files, "base");
   assert.ok(root);
@@ -78,7 +80,11 @@ test("builds lazy branches in Designer order, with module actions and both form 
   const binary = await branch(ordinary, "Обычная форма");
   assert.equal(binary.file, ordinaryPath);
   assert.equal(binary.kind, "binaryForm");
-  assert.equal(await ordinary.moduleFile?.("FormModule"), undefined);
+  assert.equal(await ordinary.moduleFile?.("FormModule"), ordinaryPath);
+  assert.equal((await branch(ordinary, "Модуль формы")).file, ordinaryPath);
+  const split = await branch(forms, "Раздельная");
+  assert.equal(await split.moduleFile?.("FormModule"), splitPath);
+  assert.deepEqual((await split.children?.())?.filter(({ kind }) => kind === "module").map(({ file }) => file), [splitPath]);
   const managed = await branch(forms, "Управляемая");
   assert.equal((await branch(managed, "Form.xml")).file, managedPath);
   assert.equal((await branch(managed, "Модуль формы")).file, formModule);
