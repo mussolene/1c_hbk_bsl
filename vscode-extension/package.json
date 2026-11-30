@@ -36,6 +36,7 @@
     "bsl-language-server"
   ],
   "main": "./out/extension.js",
+  "activationEvents": ["onStartupFinished"],
   "contributes": {
     "languages": [
       {
@@ -85,8 +86,92 @@
         "command": "onecHbkBsl.showOutput",
         "title": "Show Server Log",
         "category": "1C HBK BSL"
+      },
+      {
+        "command": "onecHbkBsl.refreshConfigurationTree",
+        "title": "Обновить дерево конфигураций",
+        "category": "1C HBK BSL",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "onecHbkBsl.openConfigurationSource",
+        "title": "Открыть XML метаданных"
+      },
+      {
+        "command": "onecHbkBsl.openConfigurationObjectModule",
+        "title": "Открыть модуль объекта"
+      },
+      {
+        "command": "onecHbkBsl.openConfigurationManagerModule",
+        "title": "Открыть модуль менеджера"
+      },
+      {
+        "command": "onecHbkBsl.openConfigurationFormModule",
+        "title": "Открыть модуль формы"
+      },
+      {
+        "command": "onecHbkBsl.openConfigurationBinaryForm",
+        "title": "Обычная форма 1С"
       }
     ],
+    "views": {
+      "explorer": [
+        {
+          "id": "onecHbkBsl.configurationTree",
+          "name": "Конфигурации 1С",
+          "icon": "icon.png",
+          "when": "onecHbkBsl.hasConfigurations"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "onecHbkBsl.configurationTree",
+        "contents": "Откройте рабочую папку с иерархической выгрузкой 1С, содержащей Configuration.xml."
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "onecHbkBsl.refreshConfigurationTree",
+          "when": "onecHbkBsl.hasConfigurations"
+        },
+        { "command": "onecHbkBsl.openConfigurationSource", "when": "false" },
+        { "command": "onecHbkBsl.openConfigurationObjectModule", "when": "false" },
+        { "command": "onecHbkBsl.openConfigurationManagerModule", "when": "false" },
+        { "command": "onecHbkBsl.openConfigurationFormModule", "when": "false" },
+        { "command": "onecHbkBsl.openConfigurationBinaryForm", "when": "false" }
+      ],
+      "view/title": [
+        {
+          "command": "onecHbkBsl.refreshConfigurationTree",
+          "when": "view == onecHbkBsl.configurationTree",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "onecHbkBsl.openConfigurationObjectModule",
+          "when": "view == onecHbkBsl.configurationTree && viewItem == onecMetadataWithModules",
+          "group": "1_open@1"
+        },
+        {
+          "command": "onecHbkBsl.openConfigurationManagerModule",
+          "when": "view == onecHbkBsl.configurationTree && viewItem == onecMetadataWithModules",
+          "group": "1_open@2"
+        },
+        {
+          "command": "onecHbkBsl.openConfigurationFormModule",
+          "when": "view == onecHbkBsl.configurationTree && viewItem == onecMetadataForm",
+          "group": "1_open@1"
+        },
+        {
+          "command": "onecHbkBsl.openConfigurationSource",
+          "when": "view == onecHbkBsl.configurationTree && (viewItem == onecMetadataSource || viewItem == onecMetadataWithModules || viewItem == onecMetadataForm)",
+          "group": "1_open@3"
+        }
+      ]
+    },
     "configuration": {
       "title": "1C HBK BSL",
       "properties": {
@@ -182,6 +267,7 @@
     "package:vsix": "unset npm_config_devdir NPM_CONFIG_DEVDIR; npx @vscode/vsce package --no-dependencies -o 1c-hbk-bsl-${npm_package_version}.vsix"
   },
   "dependencies": {
+    "sax": "1.6.0",
     "vscode-languageclient": "10.1.0"
   },
   "devDependencies": {

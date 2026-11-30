@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.65] - 2026-11-30
+
+### Added
+
+- Проводник VS Code автоматически показывает дерево метаданных 1С при
+  открытии выгрузки. Каждая конфигурация и каждое расширение отображаются
+  отдельным корнем, включая выгрузки с одинаковыми именами.
+- Дерево учитывает порядок объектов в `Configuration.xml` и открывает
+  выгруженные формы, модули объекта и модули менеджера.
+
+### Changed
+
+- Сервер BSL запускается при работе с кодом. Дерево метаданных доступно до
+  запуска сервера.
+- Для обычной формы, выгруженной в `Form.bin`, дерево показывает подсказку
+  об открытии в Конфигураторе.
+
 ## [0.8.64] - 2026-11-30
 
 ### Changed
@@ -872,7 +889,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.64...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.65...HEAD
+[0.8.65]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.64...v0.8.65
 [0.8.64]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.63...v0.8.64
 [0.8.63]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.62...v0.8.63
 [0.8.62]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.61...v0.8.62

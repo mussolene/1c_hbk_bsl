@@ -5,6 +5,7 @@ import test from "node:test";
 
 import {
   COMMAND_IDS,
+  CONFIGURATION_TREE_COMMANDS,
   ConfigurationReader,
   buildLocalLaunch,
   buildServerEnvironment,
@@ -25,7 +26,7 @@ test("activation command contract matches the extension manifest", () => {
   ) as { contributes: { commands: Array<{ command: string }> } };
   assert.deepEqual(
     manifest.contributes.commands.map((item) => item.command),
-    [...COMMAND_IDS],
+    [...COMMAND_IDS, ...Object.values(CONFIGURATION_TREE_COMMANDS)],
   );
 });
 

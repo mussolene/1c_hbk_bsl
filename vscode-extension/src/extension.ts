@@ -39,6 +39,7 @@ import {
   findExecutableOnPath,
   isExecutable,
 } from "./binaryResolution";
+import { registerConfigurationTree } from "./configurationTreeView";
 import { parseBslFoldingRanges, parseBslStructure, type BslStructureItem } from "./bslStructure";
 import {
   COMMAND_IDS,
@@ -180,16 +181,53 @@ function formatStatusSummary(status: BslStatus): string {
 // Activation
 // ---------------------------------------------------------------------------
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+export function activate(context: vscode.ExtensionContext): void {
   extensionContext = context;
   const channel = vscode.window.createOutputChannel(outputChannelName(context), { log: true });
   logChannel = channel;
   context.subscriptions.push(channel);
   logLine("Extension activating…");
 
-  const brand = displayName(context);
   registerBslStructureProviders(context);
+  registerConfigurationTree(context, (message) => channel.warn(message));
 
+  let serverStart: Promise<void> | undefined;
+  const ensureServer = (): Promise<void> => serverStart ??= startLanguageServer(context, channel).catch((error) => {
+    logLine(`Language server setup failed: ${String(error)}`);
+    statusBarItem?.hide();
+  });
+  const isBslDocument = (document: vscode.TextDocument): boolean =>
+    document.languageId === "bsl" || vscode.languages.match(VSCODE_BSL_DOCUMENT_SELECTOR, document) > 0;
+  context.subscriptions.push(
+    vscode.workspace.onDidOpenTextDocument((document) => {
+      if (isBslDocument(document)) {
+        void ensureServer();
+      }
+    }),
+    vscode.commands.registerCommand(COMMAND_IDS[0], async () => {
+      await ensureServer();
+      await reindexWorkspace();
+    }),
+    vscode.commands.registerCommand(COMMAND_IDS[1], async () => {
+      await ensureServer();
+      await reindexCurrentFile();
+    }),
+    vscode.commands.registerCommand(COMMAND_IDS[2], async () => {
+      await ensureServer();
+      await showStatus();
+    }),
+    vscode.commands.registerCommand(COMMAND_IDS[3], () => channel.show(true)),
+  );
+  if (vscode.workspace.textDocuments.some(isBslDocument)) {
+    void ensureServer();
+  }
+}
+
+async function startLanguageServer(
+  context: vscode.ExtensionContext,
+  channel: vscode.LogOutputChannel,
+): Promise<void> {
+  const brand = displayName(context);
   // Status bar
   statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBarItem.command = COMMAND_IDS[2];
@@ -200,7 +238,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   // Resolve binary path (download if needed)
   const binaryPath = await resolveBinaryPath(context);
+  if (extensionContext !== context) {
+    return;
+  }
   if (!binaryPath) {
+    statusBarItem.hide();
     const msg =
       `${msgPrefix(context)} could not find or download the server binary. ` +
       `Set ${CONFIG_SECTION}.serverPath manually in settings.`;
@@ -221,21 +263,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   client = new BslLanguageClient(LANGUAGE_CLIENT_ID, brand, serverOptions, clientOptions);
 
-  // Commands
-  context.subscriptions.push(
-    vscode.commands.registerCommand(COMMAND_IDS[0], reindexWorkspace),
-    vscode.commands.registerCommand(COMMAND_IDS[1], reindexCurrentFile),
-    vscode.commands.registerCommand(COMMAND_IDS[2], showStatus),
-    vscode.commands.registerCommand(COMMAND_IDS[3], () => {
-      logChannel?.show(true);
-    }),
-  );
-
   try {
     logLine("Starting language client…");
     await client.start();
     logLine("Language client started.");
   } catch (err) {
+    if (extensionContext !== context) {
+      return;
+    }
+    client = undefined;
+    statusBarItem.hide();
     const detail = err instanceof Error ? err.stack ?? err.message : String(err);
     logLine(`client.start() failed:\n${detail}`);
     logChannel?.show(true);
@@ -248,7 +285,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return;
   }
 
-  updateStatusBar();
+  if (extensionContext !== context) {
+    return;
+  }
+  void updateStatusBar();
   const interval = setInterval(updateStatusBar, 30_000);
   context.subscriptions.push({ dispose: () => clearInterval(interval) });
 }
@@ -337,11 +377,11 @@ function toSymbolKind(kind: BslStructureItem["kind"]): vscode.SymbolKind {
 // ---------------------------------------------------------------------------
 
 export async function deactivate(): Promise<void> {
-  if (client) {
-    await client.stop();
-    client = undefined;
-  }
+  extensionContext = undefined;
+  const activeClient = client;
+  client = undefined;
   resolvedBinaryPath = undefined;
+  await activeClient?.stop();
 }
 
 // ---------------------------------------------------------------------------

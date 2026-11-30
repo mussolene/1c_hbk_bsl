@@ -7,6 +7,15 @@ export const COMMAND_IDS = [
   "onecHbkBsl.showOutput",
 ] as const;
 
+export const CONFIGURATION_TREE_COMMANDS = {
+  refresh: "onecHbkBsl.refreshConfigurationTree",
+  openSource: "onecHbkBsl.openConfigurationSource",
+  openObjectModule: "onecHbkBsl.openConfigurationObjectModule",
+  openManagerModule: "onecHbkBsl.openConfigurationManagerModule",
+  openFormModule: "onecHbkBsl.openConfigurationFormModule",
+  openBinaryForm: "onecHbkBsl.openConfigurationBinaryForm",
+} as const;
+
 export interface ConfigurationReader {
   get<T>(section: string, defaultValue: T): T;
 }

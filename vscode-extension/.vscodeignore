@@ -2,6 +2,7 @@
 .vscode-test/**
 .agent/**
 src/**
+out-test/**
 .gitignore
 tsconfig.json
 webpack.config.js
