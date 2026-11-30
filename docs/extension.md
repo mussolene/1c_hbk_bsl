@@ -13,8 +13,8 @@
 
 1. Используйте VS Code или Cursor с API VS Code 1.91+.
 2. Установите расширение.
-3. Откройте каталог с файлами `.bsl` или `.os`.
-4. Дождитесь запуска сервера; найденные нарушения появятся в Problems.
+3. Откройте каталог с файлами `.bsl`, `.os` или выгрузкой Конфигуратора.
+4. При работе с кодом запускается сервер. Найденные нарушения появятся в Problems.
 
 Публикуются отдельные сборки для macOS Apple Silicon, macOS Intel, Linux x64 и
 Windows x64.
@@ -29,6 +29,39 @@ Windows x64.
 | Навигация | определения, ссылки, символы workspace и иерархия вызовов |
 | Подсказки | описание при наведении, автодополнение, сигнатуры и inlay hints |
 | Рефакторинг | переименование и быстрые действия |
+
+## Дерево конфигураций и расширений
+
+Откройте иерархическую выгрузку Конфигуратора. В Проводнике появится панель
+**Конфигурации 1С**. Каждая выгрузка отображается отдельным корнем с типом
+**Конфигурация** или **Расширение**. Если выгрузок несколько, рядом с названиями
+видны пути. Порядок объектов берётся из `Configuration.xml`, а состав веток
+зависит от типа объекта. Из дерева можно открыть XML метаданных, форму,
+модуль объекта, модуль менеджера или модуль формы. Для обычной формы доступен
+выгруженный `Form.bin`. Дерево работает до запуска сервера BSL.
+
+### Сравнение и объединение управляемых форм
+
+Выберите **Сравнить управляемую форму 1С** у `Form.xml` в дереве, редакторе
+или списке Git-конфликтов. В дереве изменений видны различия по реквизитам,
+элементам, командам и свойствам. В инспекторе можно сравнить значения по
+версиям, посмотреть ID узлов и просмотреть исходные фрагменты XML.
+
+Для всей формы выберите один из четырёх режимов: объединить с приоритетом
+основной или входящей версии, оставить основную целиком или взять входящую
+целиком. При структурном объединении сохраняются независимые правки обеих
+сторон. Приоритет применяется к конфликтующим изменениям. **Применить к
+Form.xml** записывает проверенный результат. Отметка о разрешении конфликта
+в Git делается отдельно. Для перехода в стандартный редактор используйте
+кнопку **Merge Editor VS Code**.
+
+В доверенном репозитории HBK при обнаружении выгрузки добавляет локальное
+правило `-merge` в `info/attributes` Git для выгруженных `Ext/Form.xml`.
+Если обе стороны по-разному изменили один файл формы, Git оставляет его
+в списке конфликтов даже при непересекающихся правках строк. Это защищает
+от появления дублирующихся ID при текстовом слиянии. Правило действует
+при работе с Git из терминала в этом клоне. Для другого клона его
+настраивает расширение после открытия той выгрузки.
 
 ## Рекомендуемые настройки
 
@@ -123,8 +156,8 @@ separate Python or Toolkit installation is normally unnecessary.
 
 1. Use VS Code or Cursor with VS Code API 1.91+.
 2. Install the extension.
-3. Open a folder containing `.bsl` or `.os` files.
-4. Wait for the server to start; findings appear in Problems.
+3. Open a folder containing `.bsl` or `.os` files or a Designer export.
+4. The server starts when you work with code. Findings appear in Problems.
 
 Separate builds are published for macOS Apple Silicon, macOS Intel, Linux x64,
 and Windows x64.
@@ -139,6 +172,37 @@ and Windows x64.
 | Navigation | definition, references, workspace symbols, and call hierarchy |
 | Assistance | hover, completion, signature help, and inlay hints |
 | Refactoring | rename and code actions |
+
+## Configuration and extension tree
+
+Open a hierarchical Designer export to see **Конфигурации 1С** in Explorer.
+Each configuration or extension appears as a separate root. Paths are shown
+when there are several exports. Objects follow the order in
+`Configuration.xml`, and branches depend on the object type. Open metadata
+XML, forms, object modules, manager modules, and form modules from the tree.
+Ordinary forms expose the exported `Form.bin`. The tree is available before
+the BSL server starts.
+
+### Comparing and merging managed forms
+
+Use **Сравнить управляемую форму 1С** on `Form.xml` from the tree, editor,
+or Git conflicts list. The changes tree groups differences by attribute,
+control, command, and property. The inspector shows values, node IDs,
+and XML fragments.
+
+Choose one mode for the whole form: merge with priority for either side
+or take either side in full. A structural merge keeps independent changes
+from both sides and uses the selected priority for conflicting edits.
+**Применить к Form.xml** writes the validated result. Mark the conflict
+resolved separately in Git. **Merge Editor VS Code** opens the standard
+merge editor.
+
+When HBK detects a Designer export in a trusted Git repository, it adds the
+local `-merge` rule in Git's `info/attributes` for exported `Ext/Form.xml`
+files. If both sides edit the same form differently, Git lists it as a
+conflict even when the line edits are separate. This prevents text merges
+from introducing duplicate IDs. The rule also applies to terminal Git in
+that clone. HBK configures each clone when you open its export.
 
 ## Recommended settings
 

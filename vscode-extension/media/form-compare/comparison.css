@@ -1,0 +1,171 @@
+html, body { height: 100%; margin: 0; }
+
+body {
+  font-family: var(--vscode-font-family);
+  background: var(--vscode-editor-background);
+  color: var(--vscode-editor-foreground);
+}
+
+#comparison {
+  --frame: var(--vscode-panel-border, var(--vscode-widget-border, transparent));
+  --muted: var(--vscode-descriptionForeground);
+  --surface: var(--vscode-sideBar-background);
+  --hover: var(--vscode-list-hoverBackground);
+  --selected: var(--vscode-list-inactiveSelectionBackground, var(--hover));
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  min-width: 0;
+}
+
+#comparison :is(button, input, select, summary):focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: -2px;
+}
+
+#comparison button, #comparison input {
+  font: inherit;
+}
+
+#comparison button {
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+#comparison button:hover { background: var(--hover); }
+#comparison button[aria-pressed="true"] { background: var(--selected); }
+#comparison button:disabled { opacity: .55; cursor: default; }
+
+.review-header {
+  display: flex;
+  gap: 8px 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--frame);
+}
+
+.review-header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+.status { margin: 0; flex: 1 1 180px; color: var(--muted); }
+.merge-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; }
+.merge-mode {
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--vscode-dropdown-border, var(--frame));
+  border-radius: 4px;
+  background: var(--vscode-dropdown-background);
+  color: var(--vscode-dropdown-foreground);
+  font: inherit;
+}
+#comparison .secondary {
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+}
+#comparison .secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+#comparison .primary {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+#comparison .primary:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
+
+.review-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 36%) minmax(0, 1fr);
+  min-height: 0;
+}
+
+.changes-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--frame);
+  background: var(--surface);
+}
+
+.changes-controls { display: grid; gap: 6px; padding: 10px; border-bottom: 1px solid var(--frame); }
+.changes-controls .search {
+  min-width: 0;
+  padding: 6px 8px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, var(--frame));
+  border-radius: 4px;
+}
+.change-filters { display: flex; gap: 3px; flex-wrap: wrap; }
+#comparison .change-filters button { padding: 4px 6px; font-size: 11px; }
+.changes-tree { min-height: 0; overflow: auto; padding: 6px; }
+.group-children { margin-inline-start: 8px; padding-inline-start: 4px; border-inline-start: 1px solid var(--frame); }
+.group-heading { padding: 6px 5px; font-weight: 600; cursor: pointer; }
+.group-heading .count { color: var(--muted); margin-inline-start: 8px; font-weight: 400; }
+.group-heading .group-origin { float: inline-end; font-weight: 400; }
+.change-group[open] > .group-heading .group-origin { display: none; }
+
+#comparison .change-row {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  gap: 5px;
+  align-items: center;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 6px;
+  text-align: start;
+}
+
+.change-icon { color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--muted)); }
+.change-row[data-kind="add"] .change-icon { color: var(--vscode-gitDecoration-addedResourceForeground, var(--muted)); }
+.change-row[data-kind="remove"] .change-icon { color: var(--vscode-gitDecoration-deletedResourceForeground, var(--muted)); }
+.change-path { overflow-wrap: anywhere; }
+.origin { color: var(--muted); font-size: 11px; }
+.origin[data-origin="conflict"], .problems { color: var(--vscode-editorWarning-foreground, var(--vscode-errorForeground)); }
+
+.detail-panel { min-width: 0; min-height: 0; overflow: auto; background: var(--vscode-editor-background); }
+.inspector { padding: 12px 16px; border-bottom: 1px solid var(--frame); }
+.inspector h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.value-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); gap: 8px; }
+.value-column { min-width: 0; }
+.value-label { color: var(--muted); }
+.property-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 12px; text-align: start; }
+.property-table :is(th, td) {
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--frame);
+  text-align: start;
+  vertical-align: top;
+}
+.property-table th { font-weight: 500; }
+.property-table thead { background: var(--surface); }
+.property-table thead th:first-child { width: 29%; }
+.property-table td { white-space: pre-wrap; font-family: var(--vscode-editor-font-family); }
+.property-table td.missing { color: var(--muted); font-family: inherit; }
+.property-table td.chosen { background: var(--selected); }
+.merge-note { color: var(--muted); margin: 8px 0 0; }
+.raw-values > summary { padding: 5px 0; cursor: pointer; }
+.value {
+  overflow: auto;
+  max-height: 9em;
+  padding: 6px 8px;
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  font: var(--vscode-editor-font-size) var(--vscode-editor-font-family);
+}
+.problems { margin-bottom: 8px; overflow-wrap: anywhere; }
+.problems summary { cursor: pointer; }
+.empty { padding: 9px; color: var(--muted); }
+#comparison [hidden] { display: none; }
+
+@media (max-width: 620px) {
+  .review-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(125px, 35%) minmax(0, 1fr); }
+  .changes-panel { border-right: 0; border-bottom: 1px solid var(--frame); }
+  .changes-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .inspector { padding-inline: 10px; }
+}

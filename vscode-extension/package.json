@@ -112,6 +112,11 @@
       {
         "command": "onecHbkBsl.openConfigurationBinaryForm",
         "title": "Обычная форма 1С"
+      },
+      {
+        "command": "onecHbkBsl.compareManagedForm",
+        "title": "Сравнить управляемую форму 1С",
+        "icon": "$(diff)"
       }
     ],
     "views": {
@@ -140,7 +145,17 @@
         { "command": "onecHbkBsl.openConfigurationObjectModule", "when": "false" },
         { "command": "onecHbkBsl.openConfigurationManagerModule", "when": "false" },
         { "command": "onecHbkBsl.openConfigurationFormModule", "when": "false" },
-        { "command": "onecHbkBsl.openConfigurationBinaryForm", "when": "false" }
+        { "command": "onecHbkBsl.openConfigurationBinaryForm", "when": "false" },
+        { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml" }
+      ],
+      "editor/title": [
+        { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml", "group": "navigation" }
+      ],
+      "explorer/context": [
+        { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml", "group": "1_modification" }
+      ],
+      "scm/resourceState/context": [
+        { "command": "onecHbkBsl.compareManagedForm", "when": "scmProvider == git && scmResourceGroup == merge", "group": "inline@1" }
       ],
       "view/title": [
         {
@@ -150,6 +165,11 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "onecHbkBsl.compareManagedForm",
+          "when": "view == onecHbkBsl.configurationTree && viewItem == onecManagedFormXml",
+          "group": "1_open@1"
+        },
         {
           "command": "onecHbkBsl.openConfigurationObjectModule",
           "when": "view == onecHbkBsl.configurationTree && viewItem == onecMetadataWithModules",

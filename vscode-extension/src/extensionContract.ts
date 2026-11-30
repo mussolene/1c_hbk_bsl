@@ -14,6 +14,7 @@ export const CONFIGURATION_TREE_COMMANDS = {
   openManagerModule: "onecHbkBsl.openConfigurationManagerModule",
   openFormModule: "onecHbkBsl.openConfigurationFormModule",
   openBinaryForm: "onecHbkBsl.openConfigurationBinaryForm",
+  compareManagedForm: "onecHbkBsl.compareManagedForm",
 } as const;
 
 export interface ConfigurationReader {

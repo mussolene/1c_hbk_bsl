@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs";
 import * as vscode from "vscode";
 import { ConfigurationFiles, ConfigurationNode, loadConfigurationTree, ModuleKind } from "./configurationTreeModel";
+import { openManagedFormComparison, protectManagedFormMerges } from "./managedFormComparison";
 
 import { CONFIGURATION_TREE_COMMANDS as commands } from "./extensionContract";
 const viewId = "onecHbkBsl.configurationTree";
@@ -126,6 +127,10 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
     }
 
     this.knownRoots = found;
+    if (vscode.workspace.isTrusted) {
+      await protectManagedFormMerges(found.map(({ root }) => root), this.logError);
+    }
+    if (this.roots !== roots) return;
     await vscode.commands.executeCommand("setContext", configurationsContext, found.length > 0);
     if (this.roots === roots) {
       this.change.fire();
@@ -166,6 +171,7 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
           : node.moduleFile ? "onecMetadataWithModules" : "onecMetadataSource";
       }
       if (!node.children) {
+        if (node.file.endsWith("/Ext/Form.xml")) item.contextValue = "onecManagedFormXml";
         item.command = node.kind === "binaryForm"
           ? { command: commands.openBinaryForm, title: "Обычная форма 1С", arguments: [element] }
           : { command: "vscode.open", title: "Открыть файл", arguments: [item.resourceUri] };
@@ -253,6 +259,7 @@ export function registerConfigurationTree(context: vscode.ExtensionContext, logE
     markers.onDidChange(onMarkerChange),
     markers.onDidDelete(onMarkerChange),
     vscode.workspace.onDidChangeWorkspaceFolders(onMarkerChange),
+    vscode.workspace.onDidGrantWorkspaceTrust(onMarkerChange),
     view.onDidChangeVisibility(({ visible }) => provider.setVisible(visible)),
     vscode.commands.registerCommand(commands.refresh, refresh),
     vscode.commands.registerCommand(commands.openSource, async (element?: TreeElement) => {
@@ -278,6 +285,13 @@ export function registerConfigurationTree(context: vscode.ExtensionContext, logE
       if (choice === openFile) {
         await vscode.commands.executeCommand("vscode.open", vscode.Uri.joinPath(element.root, element.node.file));
       }
+    }),
+    vscode.commands.registerCommand(commands.compareManagedForm, (source?: vscode.Uri | TreeElement | { resourceUri: vscode.Uri }) => {
+      const uri = source instanceof vscode.Uri ? source
+        : source && "resourceUri" in source ? source.resourceUri
+        : source?.node.file ? vscode.Uri.joinPath(source.root, source.node.file)
+        : vscode.window.activeTextEditor?.document.uri;
+      return openManagedFormComparison(context, uri, logError);
     }),
   );
   provider.setVisible(view.visible);

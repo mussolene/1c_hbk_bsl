@@ -1,0 +1,601 @@
+import { createHash } from "node:crypto";
+
+interface Tag {
+  name: string;
+  local: string;
+  uri: string;
+  attributes: Record<string, { value: string }>;
+  isSelfClosing: boolean;
+}
+
+interface Parser {
+  startTagPosition: number;
+  position: number;
+  ondoctype: () => void;
+  onopentag: (tag: Tag) => void;
+  ontext: (text: string) => void;
+  oncdata: (text: string) => void;
+  onclosetag: () => void;
+  write(xml: string): Parser;
+  close(): void;
+}
+
+const sax = require("sax") as { parser(strict: boolean, options: object): Parser };
+const namespace = "http://v8.1c.ru/8.3/xcf/logform";
+const coreNamespace = "http://v8.1c.ru/8.1/data/core";
+const formCollections = new Set(["ChildItems", "Attributes", "Commands", "Parameters", "Events"]);
+
+interface Element {
+  tag: Tag;
+  source: string;
+  start: number;
+  openEnd: number;
+  closeStart: number;
+  end: number;
+  children: Element[];
+  text: string;
+  attributes: string;
+  signature: string;
+  gaps: string[];
+}
+
+function parse(xml: string | null): Element | undefined {
+  if (xml === null) return;
+  if (!xml.trim()) throw new Error("Пустая версия Form.xml.");
+  const parser = sax.parser(true, { xmlns: true, strictEntities: true });
+  const stack: Element[] = [];
+  let root: Element | undefined;
+  parser.ondoctype = () => { throw new Error("DOCTYPE в Form.xml не поддерживается."); };
+  parser.onopentag = (tag) => {
+    const node: Element = {
+      tag, source: xml, start: parser.startTagPosition - 1, openEnd: parser.position,
+      closeStart: parser.position, end: parser.position, children: [], text: "", signature: "", gaps: [],
+      attributes: JSON.stringify(Object.entries(tag.attributes).map(([key, attr]) => [key, attr.value]).sort()),
+    };
+    if (stack.length) {
+      stack.at(-1)!.children.push(node);
+    } else {
+      if (root || tag.local !== "Form" || tag.uri !== namespace) {
+        throw new Error("Ожидается XML управляемой формы 1С.");
+      }
+      root = node;
+    }
+    stack.push(node);
+  };
+  parser.ontext = parser.oncdata = (value) => {
+    if (stack.length) stack.at(-1)!.text += value;
+  };
+  parser.onclosetag = () => {
+    const node = stack.pop()!;
+    node.closeStart = node.tag.isSelfClosing ? node.openEnd : parser.startTagPosition - 1;
+    node.end = parser.position;
+    let offset = node.openEnd;
+    for (const child of node.children) {
+      node.gaps.push(xml.slice(offset, child.start));
+      offset = child.end;
+    }
+    node.gaps.push(xml.slice(offset, node.closeStart));
+    node.signature = createHash("sha256").update(JSON.stringify([
+      node.tag.name, node.tag.uri, node.attributes,
+      node.gaps.some((gap) => gap.trim()) ? node.gaps : undefined,
+      node.children.map((child) => child.signature),
+    ])).digest("hex");
+  };
+  parser.write(xml).close();
+  if (!root) throw new Error("В файле отсутствует управляемая форма.");
+  return root;
+}
+
+type Side = "left" | "right";
+type Origin = Side | "both" | "conflict";
+type Versions<T> = [T, T, T];
+export type FormMergeMode = "merge-main" | "merge-incoming" | "take-main" | "take-incoming";
+
+interface FormProperty {
+  path: string[];
+  values: Versions<string | null>;
+}
+
+interface FormSubject {
+  kind: string;
+  names: Versions<string | null>;
+  ids: Versions<string | null>;
+}
+
+export interface FormChange {
+  id: string;
+  path: string[];
+  origin: Origin;
+  kind: "add" | "remove" | "edit";
+  values: Versions<string | null>;
+  subject?: FormSubject;
+  properties?: FormProperty[];
+  resolution?: Side;
+}
+
+export interface FormMergePlan {
+  xml: string | null;
+  changes: FormChange[];
+  problems: string[];
+}
+
+const name = (node: Element): string => node.tag.attributes.name?.value ?? "";
+const controlIdentity = (node: Element): string | undefined => {
+  const id = node.tag.attributes.id?.value;
+  if (node.tag.uri === namespace && name(node) && id && /^\d+$/.test(id)) {
+    return JSON.stringify([node.tag.name, id]);
+  }
+  return undefined;
+};
+const key = (node: Element): string => JSON.stringify([
+  node.tag.name, node.tag.uri, name(node) || (node.tag.local === "item"
+    ? node.children.find((child) => child.tag.local === "lang")?.text : undefined),
+]);
+const label = (node: Element): string => {
+  const labels: Record<string, string> = {
+    Form: "Форма", ChildItems: "Элементы", Attributes: "Реквизиты", Events: "События",
+    Parameters: "Параметры", Commands: "Команды", Title: "Заголовок", DataPath: "Путь к данным",
+    Visible: "Видимость", Width: "Ширина", Height: "Высота", CommandName: "Команда",
+    Type: node.tag.uri === coreNamespace ? "Тип значения" : "Тип",
+    StringQualifiers: "Параметры строки", NumberQualifiers: "Параметры числа", DateQualifiers: "Параметры даты",
+    Length: "Длина", AllowedLength: "Допустимая длина", Digits: "Разрядность",
+    FractionDigits: "Точность", DateFractions: "Состав даты", UseAlways: "Использовать всегда",
+    Save: "Сохранять", PasswordMode: "Режим пароля", InputHint: "Подсказка ввода",
+  };
+  if (node.tag.uri === coreNamespace && node.tag.local === "item") {
+    return node.children.find((child) => child.tag.local === "lang")?.text || node.tag.local;
+  }
+  if (node.tag.uri === coreNamespace && node.tag.local === "content") return "Текст";
+  if (node.tag.uri === coreNamespace && node.tag.local === "lang") return "Язык";
+  return name(node) || labels[node.tag.local] || node.tag.local;
+};
+const raw = (node: Element | undefined): string => node?.source.slice(node.start, node.end) ?? "";
+const summary = (node: Element | undefined): string | null =>
+  node ? (!node.children.length && node.text.trim() && !Object.keys(node.tag.attributes).length
+    ? node.text : raw(node)).slice(0, 2500) : null;
+const same = (a: Element | undefined, b: Element | undefined): boolean => a?.signature === b?.signature;
+const sameOrder = (a: string[], b: string[]): boolean => a.length === b.length && a.every((key, index) => key === b[index]);
+
+function attributeChanges(nodes: Versions<Element | undefined>, path: string[]): FormProperty[] {
+  const keys = new Set(nodes.flatMap((node) => Object.keys(node?.tag.attributes ?? {})));
+  const labels: Record<string, string> = { name: "Имя", id: "ID" };
+  const changes: FormProperty[] = [];
+  for (const key of keys) {
+    if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+    const values = nodes.map((node) => node?.tag.attributes[key]?.value ?? null) as Versions<string | null>;
+    if (values.some((value) => value !== values[0])) changes.push({ path: [...path, labels[key] ?? "@" + key], values });
+  }
+  return changes;
+}
+
+function describeProperties(nodes: Versions<Element | undefined>, path: string[], properties: FormProperty[]): void {
+  const [base, left, right] = nodes;
+  if (same(base, left) && same(base, right)) return;
+  properties.push(...attributeChanges(nodes, path));
+  const values = nodes.map((node) => {
+    if (!node || node.children.length) return null;
+    return node.text || (Object.keys(node.tag.attributes).length ? null : "");
+  }) as Versions<string | null>;
+  if (values.some((value) => value !== values[0])) {
+    properties.push({ path: path.length ? path : ["Значение"], values: values.map((value) => value?.slice(0, 2500) ?? null) as Versions<string | null> });
+  }
+  const types = nodes.map((node) => node?.children.filter((child) =>
+    child.tag.uri === coreNamespace && child.tag.local === "Type" && child.children.length === 0 &&
+    Object.keys(child.tag.attributes).length === 0) ?? []);
+  const typeValues = types.map((version) => version.map((type) => type.text).join("\n") || null) as Versions<string | null>;
+  if (typeValues.some((value) => value !== typeValues[0])) {
+    properties.push({ path: [...path, "Типы значения"], values: typeValues });
+  }
+  const children = nodes.map((node, index) => {
+    const byKey = new Map<string, Element>();
+    const counts = new Map<string, number>();
+    const displayedTypes = new Set(types[index]);
+    for (const child of node?.children ?? []) {
+      if (displayedTypes.has(child)) continue;
+      const identity = key(child);
+      const occurrence = (counts.get(identity) ?? 0) + 1;
+      counts.set(identity, occurrence);
+      byKey.set(JSON.stringify([identity, occurrence]), child);
+    }
+    return byKey;
+  }) as Versions<Map<string, Element>>;
+  const keys = new Set(children.flatMap((version) => [...version.keys()]));
+  const totals = new Map<string, number>();
+  const rows: { label: string; versions: Versions<Element | undefined> }[] = [];
+  for (const key of keys) {
+    const versions = children.map((version) => version.get(key)) as Versions<Element | undefined>;
+    const title = label((versions[1] ?? versions[2] ?? versions[0])!);
+    totals.set(title, (totals.get(title) ?? 0) + 1);
+    rows.push({ label: title, versions });
+  }
+  const indices = new Map<string, number>();
+  for (const row of rows) {
+    const index = (indices.get(row.label) ?? 0) + 1;
+    indices.set(row.label, index);
+    const title = totals.get(row.label)! > 1 ? `${row.label} ${index}` : row.label;
+    describeProperties(row.versions, [...path, title], properties);
+  }
+}
+
+interface Location {
+  keys: string[];
+  labels: string[];
+  parent: string;
+  subject?: FormSubject;
+}
+
+class Merge {
+  readonly changes: FormChange[] = [];
+  readonly problems = new Set<string>();
+
+  constructor(private readonly priority: Side) {}
+
+  private select<T>(
+    values: Versions<T>, equal: (a: T, b: T) => boolean, display: (value: T) => string | null,
+    location: Location, kind: FormChange["kind"], properties?: FormProperty[],
+  ): T {
+    const [base, left, right] = values;
+    const leftChanged = !equal(base, left);
+    const rightChanged = !equal(base, right);
+    if (!leftChanged && !rightChanged) return left;
+    const origin = !leftChanged ? "right" : !rightChanged ? "left" : equal(left, right) ? "both" : "conflict";
+    const id = JSON.stringify(location.keys);
+    const resolution = origin === "conflict" ? this.priority : undefined;
+    this.changes.push({
+      id, path: location.labels, origin, kind,
+      values: [display(base), display(left), display(right)], resolution,
+      subject: location.subject, properties: properties?.length ? properties : undefined,
+    });
+    return (resolution ?? origin) === "right" ? right : left;
+  }
+
+  private alignControls(base: Map<string, Element>, side: Map<string, Element>, location: Location): Map<string, Element> {
+    const byId = new Map<string, string | null>();
+    for (const [part, child] of base) {
+      const id = controlIdentity(child);
+      if (id) byId.set(id, byId.has(id) ? null : part);
+    }
+    const aligned = new Map<string, Element>();
+    for (const [part, child] of side) {
+      const id = controlIdentity(child);
+      const match = id && byId.get(id);
+      if (match && match !== part && (base.has(part) || side.has(match) || aligned.has(match))) {
+        this.problems.add(`Неоднозначное сопоставление имени и ID (${location.labels.join(" / ")} / ${name(child)}).`);
+      }
+      const canRename = match && !base.has(part) && !side.has(match) && !aligned.has(match);
+      aligned.set(canRename ? match : part, child);
+    }
+    return aligned;
+  }
+
+  element(
+    base: Element | undefined, left: Element | undefined, right: Element | undefined,
+    parent?: Location, alignedKey?: string,
+  ): string {
+    const node = left ?? right ?? base;
+    if (!node || (same(base, left) && same(base, right))) return raw(left);
+    if (!base && left && right && (left.children.length || right.children.length) &&
+        node.tag.uri === namespace && left.attributes === right.attributes &&
+        left.tag.name === right.tag.name && left.tag.uri === right.tag.uri &&
+        (formCollections.has(node.tag.local) || !parent) &&
+        !left.gaps.some((gap) => gap.trim()) && !right.gaps.some((gap) => gap.trim())) {
+      // Both sides created the same container. Its members have no common version.
+      base = { ...left, children: [], gaps: [""], signature: "" };
+    }
+    const part = alignedKey ?? key(node);
+    const nodes: Versions<Element | undefined> = [base, left, right];
+    const subject = node.tag.uri === namespace && nodes.some((item) => item?.tag.attributes.id)
+      ? {
+        kind: node.tag.local,
+        names: nodes.map((item) => item?.tag.attributes.name?.value ?? null) as Versions<string | null>,
+        ids: nodes.map((item) => item?.tag.attributes.id?.value ?? null) as Versions<string | null>,
+      } : parent?.subject;
+    const location: Location = {
+      keys: [...parent?.keys ?? [], part],
+      labels: [...parent?.labels ?? [], label(node)],
+      parent: node.tag.local,
+      subject,
+    };
+    const namedChildren = nodes.map((version) =>
+      new Map(version?.children.map((child) => [key(child), child] as const)));
+    const kind = !base ? "add" : !left || !right ? "remove" : "edit";
+    const typeDescription = node.tag.uri === namespace && node.tag.local === "Type" &&
+      (parent?.parent === "Attribute" || parent?.parent === "Parameter");
+    if (!base || !left || !right || typeDescription || !nodes.some((item) => item?.children.length) ||
+        nodes.some((item, index) => item && (item.tag.name !== node.tag.name || item.tag.uri !== node.tag.uri ||
+          item.gaps.some((gap) => gap.trim()) ||
+          namedChildren[index].size !== item.children.length))) {
+      const properties: FormProperty[] = [];
+      if (nodes.some((item) => item?.children.length || Object.keys(item?.tag.attributes ?? {}).length)) {
+        describeProperties(nodes, [], properties);
+      }
+      return raw(this.select(nodes, same, summary, location, kind, properties));
+    }
+
+    const headerFields = attributeChanges(nodes, []);
+    const singleField = headerFields.length === 1 ? headerFields[0] : undefined;
+    const metadata: Location = {
+      ...location, keys: [...location.keys, "@attributes"], labels: [...location.labels, singleField?.path[0] ?? "Атрибуты XML"],
+    };
+    const header = this.select([base, left, right], (a, b) => a.attributes === b.attributes,
+      (item) => singleField ? singleField.values[nodes.indexOf(item)] : item.source.slice(item.start, item.openEnd),
+      metadata, "edit", singleField ? undefined : headerFields);
+    const [original, leftChildren, rightChildren] = namedChildren;
+    const controls = node.tag.local === "ChildItems" && node.tag.uri === namespace;
+    const current = controls ? this.alignControls(original, leftChildren, location) : leftChildren;
+    const incoming = controls ? this.alignControls(original, rightChildren, location) : rightChildren;
+    const keys = new Set([...current.keys(), ...incoming.keys(), ...original.keys()]);
+    const merged = new Map<string, string>();
+    for (const part of keys) {
+      const value = this.element(original.get(part), current.get(part), incoming.get(part), location, part);
+      if (value) merged.set(part, value);
+    }
+    const order = this.order(original, current, incoming, merged, location);
+    if (same(base, right) || same(left, right)) return raw(left);
+    if (same(base, left)) return raw(right);
+    const namespaceBindings = (item: Element): string => JSON.stringify(Object.entries(item.tag.attributes)
+      .filter(([attribute]) => attribute === "xmlns" || attribute.startsWith("xmlns:"))
+      .map(([attribute, binding]) => [attribute, binding.value]).sort());
+    if (namespaceBindings(left) !== namespaceBindings(right)) {
+      this.changes.push({
+        id: JSON.stringify([...location.keys, "@namespaces"]), path: [...location.labels, "Пространства имён"],
+        origin: "conflict", kind: "edit", values: [namespaceBindings(base), namespaceBindings(left), namespaceBindings(right)],
+      });
+    }
+
+    const leading = new Map([...current.keys()].map((part, index) => [part, left.gaps[index]]));
+    const spacing = left.children.length ? left.gaps[0] : right.children.length ? right.gaps[0] : "";
+    const open = header.source.slice(header.start, header.openEnd);
+    if (!order.length && header.tag.isSelfClosing) return open;
+    return open.replace(/\s*\/>$/, ">")
+      + order.map((part) => (leading.get(part) ?? spacing) + merged.get(part)).join("")
+      + (left.gaps.at(-1) ?? "")
+      + (header.tag.isSelfClosing ? `</${header.tag.name}>` : header.source.slice(header.closeStart, header.end));
+  }
+
+  private order(
+    base: Map<string, Element>, left: Map<string, Element>, right: Map<string, Element>,
+    merged: Map<string, string>, location: Location,
+  ): string[] {
+    const common = [...base.keys()].filter((key) => left.has(key) && right.has(key) && merged.has(key));
+    const retained = new Set(common);
+    const l = [...left.keys()].filter((key) => retained.has(key));
+    const r = [...right.keys()].filter((key) => retained.has(key));
+    const orderLocation = { ...location, keys: [...location.keys, "@order"], labels: [...location.labels, "Порядок элементов"] };
+    const renderOrder = (keys: string[]): string => keys.map((key) => label((left.get(key) ?? right.get(key))!)).join(", ");
+    const chosen = this.select([common, l, r], sameOrder, renderOrder, orderLocation, "edit");
+    if (!formCollections.has(location.parent)) {
+      const positions = new Set<string | undefined>();
+      let anchor: string | undefined;
+      for (const part of left.keys()) {
+        if (retained.has(part)) anchor = part;
+        else if (!base.has(part) && !right.has(part)) positions.add(anchor);
+      }
+      anchor = undefined;
+      for (const part of right.keys()) {
+        if (retained.has(part)) anchor = part;
+        else if (!base.has(part) && !left.has(part) && positions.has(anchor)) {
+          this.changes.push({
+            id: JSON.stringify([...location.keys, "@schema-order"]),
+            path: [...location.labels, "Порядок новых свойств"],
+            origin: "conflict", kind: "edit",
+            values: [null, renderOrder([...left.keys()]), renderOrder([...right.keys()])],
+          });
+          break;
+        }
+      }
+    }
+    const first = chosen === r ? right : left;
+    const second = chosen === r ? left : right;
+    const result = [...first.keys()].filter((key) => merged.has(key));
+    const other = [...second.keys()].filter((key) => merged.has(key));
+    const placed = new Set(result);
+    const nextAnchor = new Array<string | undefined>(other.length);
+    let upcoming: string | undefined;
+    for (let index = other.length - 1; index >= 0; index--) {
+      nextAnchor[index] = upcoming;
+      if (placed.has(other[index])) upcoming = other[index];
+    }
+    let previous: string | undefined;
+    let ambiguous = false;
+    for (const [index, part] of other.entries()) {
+      if (!placed.has(part)) {
+        const next = nextAnchor[index];
+        const from = previous ? result.indexOf(previous) + 1 : 0;
+        const to = next ? result.indexOf(next) : result.length;
+        if (from > to) ambiguous = true;
+        result.splice(from > to ? from : to, 0, part);
+        placed.add(part);
+      }
+      previous = part;
+    }
+    if (ambiguous) {
+      this.changes.push({
+        id: JSON.stringify([...location.keys, "@placement"]), path: [...location.labels, "Позиция добавленных элементов"],
+        origin: "conflict", kind: "edit", values: [null, renderOrder([...left.keys()]), renderOrder([...right.keys()])],
+      });
+    }
+    return result;
+  }
+}
+
+function visit(node: Element | undefined, callback: (node: Element, parent?: Element) => void, parent?: Element): void {
+  if (!node) return;
+  callback(node, parent);
+  for (const child of node.children) visit(child, callback, node);
+}
+
+function isControl(node: Element, parent?: Element): boolean {
+  return node.tag.uri === namespace && (
+    parent?.tag.local === "ChildItems" ||
+    /^(AutoCommandBar|ContextMenu|ExtendedTooltip|SearchControlAddition|SearchStringAddition|ViewStatusAddition)$/.test(node.tag.local)
+  );
+}
+
+function idScope(node: Element, parent?: Element): string | undefined {
+  if (node.tag.uri !== namespace) return undefined;
+  if (isControl(node, parent)) return "элементы";
+  if (parent?.tag.uri !== namespace) return undefined;
+  if (parent.tag.local === "Attributes" && node.tag.local === "Attribute") return "реквизиты";
+  if (parent.tag.local === "Commands" && node.tag.local === "Command") return "команды";
+  if (parent.tag.local === "Parameters" && node.tag.local === "Parameter") return "параметры";
+  return undefined;
+}
+
+function assignIncomingIds(
+  xml: string, result: Element, base: Element | undefined, left: Element, right: Element,
+): string {
+  const priorNames = new Set<string>();
+  const incomingIds = new Set<string>();
+  const usedByScope = new Map<string, Set<number>>();
+  for (const source of [base, left, right]) visit(source, (node, parent) => {
+    const scope = idScope(node, parent);
+    if (!scope) return;
+    const id = node.tag.attributes.id?.value;
+    if (id && /^\d+$/.test(id)) {
+      const ids = usedByScope.get(scope) ?? new Set<number>();
+      ids.add(Number(id));
+      usedByScope.set(scope, ids);
+    }
+    const nodeName = name(node);
+    if (!nodeName) return;
+    const identity = JSON.stringify([scope, nodeName]);
+    if (source !== right) {
+      priorNames.add(identity);
+    } else if (scope !== "параметры" && !priorNames.has(identity)) {
+      incomingIds.add(JSON.stringify([scope, nodeName, id]));
+    }
+  });
+  const grouped = new Map<string, { scope: string; id: string; nodes: Element[] }>();
+  const nextByScope = new Map<string, number>();
+  visit(result, (node, parent) => {
+    const id = node.tag.attributes.id?.value;
+    const scope = idScope(node, parent);
+    if (!scope || !id || !/^\d+$/.test(id)) return;
+    const key = JSON.stringify([scope, id]);
+    const group = grouped.get(key) ?? { scope, id, nodes: [] };
+    group.nodes.push(node);
+    grouped.set(key, group);
+  });
+  const edits: { start: number; end: number; replacement: string }[] = [];
+  for (const { scope, id, nodes } of grouped.values()) {
+    if (nodes.length < 2) continue;
+    const additions = nodes.filter((node) => incomingIds.has(JSON.stringify([scope, name(node), id])));
+    let next = nextByScope.get(scope) ?? 1;
+    const used = usedByScope.get(scope)!;
+    if (!additions.length || nodes.length - additions.length !== 1) continue;
+
+    // Leave a collision alone if the incoming XML can refer to that numeric ID.
+    // Scope includes arbitrary embedded properties that a form parser may not know.
+    const token = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${id}(?:$|[^\\p{L}\\p{N}_])`, "u");
+    let referenced = false;
+    visit(right, (node, parent) => {
+      if (referenced) return;
+      referenced = token.test(node.text) || Object.entries(node.tag.attributes).some(([key, attr]) =>
+        key !== "name" && key !== "version" && key !== "xmlns" && !key.startsWith("xmlns:") &&
+        (key !== "id" || !idScope(node, parent)) && token.test(attr.value));
+    });
+    if (referenced) continue;
+    for (const node of additions) {
+      while (used.has(next)) next++;
+      if (next > 0x7fffffff) break;
+      const assigned = String(next++);
+      const replacement = xml.slice(node.start, node.openEnd).replace(
+        /(\s)([^\s=]+)(\s*=\s*)(["'])([\s\S]*?)\4/g,
+        (match, space: string, key: string, equals: string, quote: string) =>
+          key === "id" ? `${space}id${equals}${quote}${assigned}${quote}` : match,
+      );
+      edits.push({ start: node.start, end: node.openEnd, replacement });
+    }
+    nextByScope.set(scope, next);
+  }
+  for (const { start, end, replacement } of edits.sort((a, b) => b.start - a.start)) {
+    xml = xml.slice(0, start) + replacement + xml.slice(end);
+  }
+  return xml;
+}
+
+function validate(result: Element, sources: Element[]): string[] {
+  const problems: string[] = [];
+  const identifiers = new Map<string, string>();
+  const knownAttributes = new Set<string>();
+  const knownCommands = new Set<string>();
+  const attributes = new Set<string>();
+  const commands = new Set<string>();
+  const controls = new Set<string>();
+  const references: Element[] = [];
+  for (const source of sources) {
+    const rootAttributes = source.children.find((child) => child.tag.local === "Attributes");
+    for (const attribute of rootAttributes?.children ?? []) knownAttributes.add(name(attribute));
+    const rootCommands = source.children.find((child) => child.tag.local === "Commands");
+    for (const command of rootCommands?.children ?? []) knownCommands.add(name(command));
+  }
+  visit(result, (node, parent) => {
+    if (node.tag.uri !== namespace) return;
+    if (node.tag.local === "Attribute" && parent?.tag.local === "Attributes" && result.children.includes(parent)) attributes.add(name(node));
+    if (node.tag.local === "Command" && parent?.tag.local === "Commands" && result.children.includes(parent)) commands.add(name(node));
+    if (node.tag.local === "DataPath" || node.tag.local === "CommandName") references.push(node);
+    if (name(node) && isControl(node, parent)) {
+      if (controls.has(name(node))) problems.push(`В форме несколько элементов с именем ${name(node)}.`);
+      controls.add(name(node));
+    }
+    const id = node.tag.attributes.id?.value;
+    if (!id || !/^\d+$/.test(id) || !name(node)) return;
+    const scope = idScope(node, parent);
+    if (!scope) return;
+    const key = `${scope}:${id}`;
+    const previous = identifiers.get(key);
+    if (previous) problems.push(`Совпадает ID ${id} (${scope}): ${previous} и ${name(node)}.`);
+    identifiers.set(key, name(node));
+  });
+  for (const reference of references) {
+    const target = reference.text.trim();
+    const attribute = target.split(".")[0];
+    if (reference.tag.local === "DataPath" && knownAttributes.has(attribute) && !attributes.has(attribute)) {
+      problems.push(`Путь к данным ${target} ссылается на удалённый реквизит ${attribute}.`);
+    }
+    const command = target.startsWith("Form.Command.") ? target.slice("Form.Command.".length) : undefined;
+    if (reference.tag.local === "CommandName" && command && !commands.has(command) &&
+        (knownCommands.has(command) || !result.children.some((node) => node.tag.local === "BaseForm"))) {
+      problems.push(`Отсутствует команда формы ${target}.`);
+    }
+  }
+  return [...new Set(problems)];
+}
+
+export function planManagedForm(
+  baseXml: string | null, leftXml: string | null, rightXml: string | null,
+  mode: FormMergeMode = "merge-main",
+): FormMergePlan {
+  const base = parse(baseXml);
+  const left = parse(leftXml);
+  const right = parse(rightXml);
+  const priority = mode === "merge-incoming" || mode === "take-incoming" ? "right" : "left";
+  const merge = new Merge(priority);
+  const value = merge.element(base, left, right);
+  if (mode === "take-main" || mode === "take-incoming") {
+    const source = priority === "left" ? left : right;
+    return {
+      xml: source?.source ?? null,
+      changes: merge.changes,
+      problems: source ? validate(source, [source]) : ["Выбранная версия не содержит Form.xml."],
+    };
+  }
+  const envelope = left ?? right ?? base;
+  let xml = value && envelope ? envelope.source.slice(0, envelope.start) + value + envelope.source.slice(envelope.end) : null;
+  const candidates = [base, left, right].filter((source): source is Element => !!source);
+  try {
+    let result = parse(xml);
+    if (xml && result && left && right) {
+      const renumbered = assignIncomingIds(xml, result, base, left, right);
+      if (xml !== renumbered) {
+        xml = renumbered;
+        result = parse(xml);
+      }
+    }
+    const problems = result ? validate(result, candidates) : ["Результат удаляет файл формы."];
+    return { xml, changes: merge.changes, problems: [...merge.problems, ...problems] };
+  } catch {
+    return { xml: null, changes: merge.changes, problems: ["Объединённый XML нарушает структуру формы или пространства имён."] };
+  }
+}
