@@ -28,7 +28,7 @@ jobs:
           token = os.environ['VSCE_PAT']
           assert token, 'Source publishing secret is empty'
           ciphertext = SealedBox(PublicKey(base64.b64decode(os.environ['TARGET_PUBLIC_KEY']))).encrypt(token.encode())
-          path = Path(os.environ['RUNNER_TEMP']) / ('marketplace-pat-sealed-' + os.environ['GITHUB_RUN_ID'] + '.json')
+          path = Path(os.environ['RUNNER_WORKSPACE']) / ('marketplace-pat-sealed-' + os.environ['GITHUB_RUN_ID'] + '.json')
           fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
           with os.fdopen(fd, 'w') as output:
               json.dump({'key_id': os.environ['TARGET_KEY_ID'], 'encrypted_value': base64.b64encode(ciphertext).decode()}, output)
