@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.67] - 2026-11-30
+
 ### Added
 
 - Из дерева конфигураций и расширений можно открыть структурное сравнение
@@ -904,7 +906,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.66...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.67...HEAD
+[0.8.67]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.66...v0.8.67
 [0.8.66]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.65...v0.8.66
 [0.8.65]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.64...v0.8.65
 [0.8.64]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.63...v0.8.64
