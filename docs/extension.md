@@ -111,6 +111,17 @@ HBK сопоставляет по UUID значения перечислений
 Для регистра накопления HBK требует проверки, если смена вида регистра
 пересекается со структурными изменениями измерений или ресурсов.
 
+### Слияние XML планов видов характеристик и планов обмена
+
+HBK и локальный Git-драйвер обрабатывают
+`ChartsOfCharacteristicTypes/<Имя>.xml` и `ExchangePlans/<Имя>.xml`.
+Реквизиты, табличные части, их колонки и команды сопоставляются по UUID.
+При слиянии плана видов характеристик новая комбинация типа значения и
+справочника дополнительных значений из двух веток требует проверки.
+Для плана обмена включение расширений конфигурации требует режима
+распределённой информационной базы. Состав обмена по-прежнему
+сравнивается отдельно в `ExchangePlans/<Имя>/Ext/Content.xml`.
+
 ### Командный интерфейс и другие XML метаданных
 
 В `CommandInterface.xml` и `MainSectionCommandInterface.xml` команда
@@ -389,6 +400,15 @@ For information registers, HBK blocks combined changes that create a new
 combination of dimensions, periodicity, and write mode. For accumulation
 registers, changing the register type in parallel with structural changes
 to dimensions or resources requires review.
+
+### Merging characteristic type charts and exchange plans
+
+HBK and its local driver support `ChartsOfCharacteristicTypes/<Name>.xml`
+and `ExchangePlans/<Name>.xml`. Attributes, tabular sections, their columns,
+and commands match by UUID. Combining a changed characteristic value type
+with a changed additional-values catalog requires review. Including
+configuration extensions requires a distributed infobase. Exchange plan
+membership is compared separately in `ExchangePlans/<Name>/Ext/Content.xml`.
 
 ### Command interface and other metadata XML
 

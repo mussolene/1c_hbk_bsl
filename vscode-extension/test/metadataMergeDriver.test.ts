@@ -96,6 +96,8 @@ test("the configured Git driver merges object descriptors and holds duplicate na
     { prefix: "Configuration", directory: "InformationRegisters", name: "Prices", kind: "InformationRegister", member: "Dimension" },
     { prefix: "Configuration", directory: "AccumulationRegisters", name: "Stock", kind: "AccumulationRegister", member: "Resource" },
     { prefix: "Extension", directory: "Enums", name: "State", kind: "Enum", member: "EnumValue" },
+    { prefix: "Configuration", directory: "ChartsOfCharacteristicTypes", name: "Properties", kind: "ChartOfCharacteristicTypes", member: "Attribute" },
+    { prefix: "Extension", directory: "ExchangePlans", name: "Content", kind: "ExchangePlan", member: "Attribute" },
   ] as const;
   const descriptor = ({ kind, member }: typeof projects[number], memberName: string, comment = "Base"): string =>
     `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><${kind} uuid="11111111-1111-1111-1111-111111111111">`
@@ -118,6 +120,11 @@ test("the configured Git driver merges object descriptors and holds duplicate na
       assert.equal(comparisonKind(path.join(root, file)), kind);
       assert.match(pass("check-attr", "merge", "--", file), /merge: onec-hbk-xml$/);
       assert.match(pass("check-attr", "merge", "--", `${prefix}/${directory}/${name}/Forms/Editor.xml`), /merge: unspecified$/);
+      if (kind === "ExchangePlan") {
+        const content = `${prefix}/${directory}/${name}/Ext/Content.xml`;
+        assert.equal(comparisonKind(path.join(root, content)), "ExchangePlanContent");
+        assert.match(pass("check-attr", "merge", "--", content), /merge: onec-hbk-xml$/);
+      }
       writeFileSync(path.join(root, file), descriptor(project, "OldName"));
     }
     pass("add", ".");

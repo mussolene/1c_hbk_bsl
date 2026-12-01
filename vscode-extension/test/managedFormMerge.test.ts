@@ -274,8 +274,8 @@ test("enum values merge by UUID and hold duplicates and incompatible order", () 
     origin === "conflict" && path.at(-1) === "Порядок элементов" && resolution === undefined));
 });
 
-test("catalog and document merge renamed attributes, tabular sections and columns by UUID", () => {
-  for (const kind of ["Catalog", "Document"] as const) {
+test("object descriptors merge renamed attributes, tabular sections and columns by UUID", () => {
+  for (const kind of ["Catalog", "Document", "ChartOfCharacteristicTypes", "ExchangePlan"] as const) {
     const column = objectMember("Attribute", 3, "Сумма", "<Comment>Колонка</Comment>");
     const otherTable = objectMember("TabularSection", 4, "Другая", "",
       objectMember("Attribute", 5, "Сумма"));
@@ -291,6 +291,37 @@ test("catalog and document merge renamed attributes, tabular sections and column
     assert.ok(plan.changes.some(({ path, values }) => path.includes("Табличная часть Товары") &&
       path.includes("Реквизит Всего") && values[0] === "Колонка" && values[2] === "Комментарий колонки"));
   }
+});
+
+test("characteristic plans hold a new combination of value type and additional values catalog", () => {
+  const member = objectMember("Attribute", 1, "Реквизит", "<Comment>Описание</Comment>");
+  const base = metadata("ChartOfCharacteristicTypes", member,
+    "<Name>Тест</Name><Type><Type>String</Type></Type><CharacteristicExtValues>Catalog.Старый</CharacteristicExtValues>");
+  const changedType = base.replace(">String<", ">Number<");
+  const changedCatalog = base.replace("Catalog.Старый", "Catalog.Новый");
+  const changedComment = base.replace("Описание", "Комментарий");
+  const independent = planMetadataXml("ChartOfCharacteristicTypes", base, changedType, changedComment);
+  assert.deepEqual(independent.problems, []);
+  assert.equal(independent.xml, changedType.replace("Описание", "Комментарий"));
+  for (const mode of ["merge-main", "merge-incoming"] as const) {
+    assert.match(planMetadataXml("ChartOfCharacteristicTypes", base, changedType, changedCatalog, mode).problems.join(),
+      /сочетание типа и справочника/);
+  }
+  assert.deepEqual(planMetadataXml("ChartOfCharacteristicTypes", base, changedType, changedCatalog, "take-incoming").problems, []);
+});
+
+test("exchange plan cannot include extensions outside a distributed infobase", () => {
+  const member = objectMember("Attribute", 1, "Реквизит", "<Comment>Описание</Comment>");
+  const base = metadata("ExchangePlan", member,
+    "<Name>Тест</Name><DistributedInfoBase>true</DistributedInfoBase><IncludeConfigurationExtensions>false</IncludeConfigurationExtensions>");
+  const disabledDistribution = base.replace("<DistributedInfoBase>true", "<DistributedInfoBase>false");
+  const includedExtensions = base.replace("<IncludeConfigurationExtensions>false", "<IncludeConfigurationExtensions>1");
+  assert.match(planMetadataXml("ExchangePlan", base, disabledDistribution, includedExtensions).problems.join(),
+    /требует распределённой информационной базы/);
+  const independent = planMetadataXml("ExchangePlan", base, includedExtensions, base.replace("Описание", "Комментарий"));
+  assert.deepEqual(independent.problems, []);
+  assert.equal(independent.xml, includedExtensions.replace("Описание", "Комментарий"));
+  assert.deepEqual(planMetadataXml("ExchangePlan", base, disabledDistribution, includedExtensions, "take-incoming").problems, []);
 });
 
 test("duplicate object names after independent additions or renames block both merge priorities", () => {

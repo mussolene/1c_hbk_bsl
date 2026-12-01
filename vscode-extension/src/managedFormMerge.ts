@@ -48,6 +48,7 @@ type ExternalMetadataKind = typeof externalMetadataFiles[keyof typeof externalMe
 export const objectMetadataDirectories = {
   Catalogs: "Catalog", Documents: "Document", Enums: "Enum",
   InformationRegisters: "InformationRegister", AccumulationRegisters: "AccumulationRegister",
+  ChartsOfCharacteristicTypes: "ChartOfCharacteristicTypes", ExchangePlans: "ExchangePlan",
 } as const;
 type ObjectMetadataKind = typeof objectMetadataDirectories[keyof typeof objectMetadataDirectories];
 export type MetadataMergeKind = "Configuration" | "Subsystem" | "Rights" | ExternalMetadataKind | ObjectMetadataKind;
@@ -323,6 +324,9 @@ const metadataLabels: Record<string, string> = {
   Enum: "Перечисление", EnumValue: "Значение", InformationRegister: "Регистр сведений",
   AccumulationRegister: "Регистр накопления", Dimension: "Измерение", Resource: "Ресурс",
   InformationRegisterPeriodicity: "Периодичность", WriteMode: "Режим записи", RegisterType: "Вид регистра",
+  ChartOfCharacteristicTypes: "План видов характеристик", CharacteristicExtValues: "Дополнительные значения характеристик",
+  ExchangePlan: "План обмена", DistributedInfoBase: "Распределённая информационная база",
+  IncludeConfigurationExtensions: "Включать расширения конфигурации",
   Properties: "Свойства", ChildObjects: "Дочерние объекты", Content: "Состав подсистемы",
   DefaultRoles: "Роли по умолчанию", InternalInfo: "Внутренние идентификаторы",
   Name: "Имя", Synonym: "Синоним", Comment: "Комментарий",
@@ -941,13 +945,29 @@ function registerPolicyProblem(
   return undefined;
 }
 
+function combinedCharacteristicSettings(base: Element, left: Element, right: Element, result: Element): boolean {
+  const settings = (root: Element): string => {
+    const properties = root.children[0].children.find((child) =>
+      child.tag.uri === metadataNamespace && child.tag.local === "Properties");
+    const type = properties?.children.find((child) => child.tag.uri === metadataNamespace && child.tag.local === "Type");
+    return JSON.stringify([type?.signature, properties && childText(properties, "CharacteristicExtValues")]);
+  };
+  const [original, main, incoming, merged] = [base, left, right, result].map(settings);
+  return original !== main && original !== incoming && merged !== main && merged !== incoming;
+}
+
 function validateMetadata(root: Element): string[] {
   if (root.tag.uri === rightsNamespace) return validateRights(root);
   if (root.tag.uri === compositionNamespace) return validateDataComposition(root);
   if (root.tag.uri !== metadataNamespace) return validateExternal(root);
   const problems: string[] = [];
   const object = root.children[0];
+  const properties = object.children.find((child) => child.tag.uri === metadataNamespace && child.tag.local === "Properties");
   if (objectMetadataKinds.has(object.tag.local)) {
+    if (object.tag.local === "ExchangePlan" && properties && ["true", "1"].includes(childText(properties, "IncludeConfigurationExtensions") ?? "") &&
+        !["true", "1"].includes(childText(properties, "DistributedInfoBase") ?? "")) {
+      problems.push("Включение расширений конфигурации требует распределённой информационной базы.");
+    }
     const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
     if (!uuidPattern.test(object.tag.attributes.uuid?.value ?? "")) problems.push("У объекта отсутствует корректный UUID.");
     const visitMembers = (owner: Element, ownerPath: string): void => {
@@ -980,7 +1000,6 @@ function validateMetadata(root: Element): string[] {
     visitMembers(object, metadataLabels[object.tag.local]);
     return problems;
   }
-  const properties = object.children.find((child) => child.tag.local === "Properties");
   for (const section of [...object.children, ...properties?.children ?? []]) {
     const parent = section.tag.local;
     if (section.tag.uri !== metadataNamespace || !metadataCollections.has(parent)) continue;
@@ -1103,6 +1122,10 @@ function planXml(
       if ((metadata === "InformationRegister" || metadata === "AccumulationRegister") && base && left && right) {
         const problem = registerPolicyProblem(metadata, base, left, right, result);
         if (problem) problems.push(problem);
+      }
+      if (metadata === "ChartOfCharacteristicTypes" && base && left && right &&
+          combinedCharacteristicSettings(base, left, right, result)) {
+        problems.push("Обе стороны изменили настройки значений характеристик. Проверьте сочетание типа и справочника дополнительных значений.");
       }
     }
     else problems.push(metadata ? "Результат удаляет XML метаданных." : "Результат удаляет файл формы.");
