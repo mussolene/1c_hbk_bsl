@@ -13,6 +13,7 @@ Returns lightweight dataclasses consumed by SymbolIndex.upsert_metadata().
 from __future__ import annotations
 
 import logging
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -58,6 +59,9 @@ class MetaObject:
     synonym_ru: str = ""
     file_path: str = ""
     members: list[MetaMember] = field(default_factory=list)
+    uuid: str = ""
+    adopted: bool = False
+    extended_object: str = ""
 
 
 @dataclass
@@ -111,6 +115,8 @@ class MetadataObjectNode:
     attributes: list[MetadataAttribute] = field(default_factory=list)
     forms: list[MetadataForm] = field(default_factory=list)
     table_parts: list[MetadataObjectNode] = field(default_factory=list)
+    adopted: bool = False
+    extended_object: str = ""
 
     def to_meta_object(self) -> MetaObject:
         """Return the legacy flat metadata projection used by SymbolIndex."""
@@ -119,6 +125,9 @@ class MetadataObjectNode:
             kind=self.type,
             synonym_ru=self.synonym_ru,
             file_path=self.file_path,
+            uuid=self.uuid,
+            adopted=self.adopted,
+            extended_object=self.extended_object,
         )
         for attr in self.attributes:
             obj.members.append(
@@ -180,6 +189,7 @@ class MetadataConfigurationSnapshot:
     name: str = ""
     uuid: str = ""
     objects: list[MetadataObjectNode] = field(default_factory=list)
+    is_extension: bool = False
 
     def to_meta_objects(self) -> list[MetaObject]:
         """Return the legacy flat projection for existing index consumers."""
@@ -384,6 +394,12 @@ def parse_metadata_object_xml(
     obj_elem = _metadata_payload_element(root, kind)
     node.synonym_ru = _extract_synonym_ru(obj_elem)
     node.uuid = _extract_uuid(obj_elem)
+    props = _find_child(obj_elem, "Properties")
+    if props is not None:
+        node.extended_object = _find_child_text(props, "ExtendedConfigurationObject")
+        node.adopted = _find_child_text(props, "ObjectBelonging") == "Adopted" or bool(
+            node.extended_object
+        )
 
     child_objects = _find_child(obj_elem, "ChildObjects")
     if child_objects is None:
@@ -692,21 +708,23 @@ def find_config_root(workspace: str | Path, *, max_depth: int = 12) -> Path | No
     A config root is any directory containing a ``Configuration.xml`` file.
     Returns the first match found (breadth-first, up to *max_depth* levels deep).
     """
-    workspace_path = Path(workspace)
-    # Check workspace itself first
-    if (workspace_path / "Configuration.xml").exists():
-        return workspace_path
+    return next(iter_config_roots(workspace, max_depth=max_depth), None)
 
-    queue: list[tuple[Path, int]] = [(workspace_path, 0)]
+
+def iter_config_roots(workspace: str | Path, *, max_depth: int = 12):
+    """Discover all distinct Designer export roots in a workspace."""
+    queue = deque([(Path(workspace), 0)])
+    seen = set()
     while queue:
-        current, depth = queue.pop(0)
-        if depth > max_depth:
+        current, depth = queue.popleft()
+        resolved = current.resolve()
+        if resolved in seen:
             continue
-        for child in iter_discovery_dirs(current):
-            if (child / "Configuration.xml").exists():
-                return child
-            queue.append((child, depth + 1))
-    return None
+        seen.add(resolved)
+        if (current / "Configuration.xml").is_file():
+            yield current
+        if depth < max_depth:
+            queue.extend((child, depth + 1) for child in sorted(iter_discovery_dirs(current)))
 
 
 def find_edt_configuration_marker(workspace: str | Path, *, max_depth: int = 14) -> Path | None:
@@ -801,7 +819,7 @@ def build_metadata_configuration_snapshot(
     layer while staying source-compatible with existing Designer XML inputs.
     """
     config_root = Path(config_root)
-    snapshot = _parse_configuration_root(config_root / "Configuration.xml")
+    snapshot = read_configuration_root(config_root / "Configuration.xml")
 
     for xml_file, kind, obj_name in iter_metadata_object_xmls(config_root):
         try:
@@ -822,7 +840,7 @@ def build_metadata_configuration_snapshot(
     return snapshot
 
 
-def _parse_configuration_root(path: Path) -> MetadataConfigurationSnapshot:
+def read_configuration_root(path: Path) -> MetadataConfigurationSnapshot:
     snapshot = MetadataConfigurationSnapshot()
     if not path.is_file():
         return snapshot
@@ -845,4 +863,9 @@ def _parse_configuration_root(path: Path) -> MetadataConfigurationSnapshot:
     if properties is not None:
         snapshot.name = snapshot.name or _find_child_text(properties, "Name")
         snapshot.uuid = snapshot.uuid or _find_child_text(properties, "UUID")
+        snapshot.is_extension = bool(
+            _find_child_text(properties, "ConfigurationExtensionPurpose")
+            or _find_child_text(properties, "ExtendedConfigurationObject")
+            or _find_child_text(properties, "ObjectBelonging") == "Adopted"
+        )
     return snapshot

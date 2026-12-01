@@ -2932,6 +2932,107 @@ class TestHandlerFunctions:
         assert set(complete(f"Спр = {constructor};\nСпр.ИН\nСпр = Новый Запрос;", 1)) == {"ИНН"}
         assert "ИНН" not in complete(f"Спр = {constructor};\nСпр = Произвольный();\nСпр.ИН", 2)
 
+    def test_completion_partitions_two_configurations_and_extension(self, tmp_path, monkeypatch):
+        from lsprotocol.types import CompletionParams, Position, TextDocumentIdentifier
+
+        from onec_hbk_bsl.lsp.server import on_completion
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        roots = [tmp_path / name for name in ("Бухгалтерия", "Торговля", "Расширение")]
+        first_uuid = "55e515a8-2624-4fd8-86c1-af1248f3da60"
+        second_uuid = "55e515a8-2624-4fd8-86c1-af1248f3da61"
+        adopted = "<ObjectBelonging>Adopted</ObjectBelonging>"
+
+        def write_object(root, name, fields, *, uuid="", props=""):
+            members = "".join(
+                f"<Attribute><Properties><Name>{name}</Name><Type><Type>{kind}</Type></Type>"
+                "</Properties></Attribute>"
+                for name, kind in fields.items()
+            )
+            (root / "Catalogs" / f"{name}.xml").write_text(
+                f'<MetaDataObject><Catalog uuid="{uuid}"><Properties><Name>{name}</Name>{props}'
+                f"</Properties><ChildObjects>{members}</ChildObjects></Catalog></MetaDataObject>",
+                encoding="utf-8",
+            )
+
+        for root in roots:
+            (root / "Catalogs").mkdir(parents=True)
+            purpose = "<ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose>"
+            (root / "Configuration.xml").write_text(
+                f"<MetaDataObject><Configuration><Properties><Name>{root.name}</Name>"
+                f"{purpose if root == roots[-1] else ''}</Properties></Configuration></MetaDataObject>",
+                encoding="utf-8",
+            )
+        write_object(
+            roots[0],
+            "Организации",
+            {
+                "РеквизитБухгалтерии": "xs:string",
+                "Общий": "xs:string",
+                "Владелец": "cfg:CatalogRef.Лица",
+            },
+            uuid=first_uuid,
+        )
+        write_object(
+            roots[1],
+            "Организации",
+            {
+                "РеквизитТорговли": "xs:string",
+                "Общий": "xs:decimal",
+                "Владелец": "cfg:CatalogRef.Клиенты",
+            },
+            uuid=second_uuid,
+        )
+        write_object(roots[0], "Лица", {"Фамилия": "xs:string"})
+        write_object(roots[1], "Клиенты", {"ИмяКлиента": "xs:string"})
+        write_object(roots[2], "Организации", {"РеквизитРасширения": "xs:string"}, props=adopted)
+        ls.indexer.index_metadata(str(tmp_path))
+
+        def complete(root, expression="Спр."):
+            uri = (root / "Call.bsl").as_uri()
+            ls._docs[uri] = "Спр = Справочники.Организации.СоздатьЭлемент();\n" + expression
+            result = on_completion(
+                ls,
+                CompletionParams(
+                    TextDocumentIdentifier(uri),
+                    Position(1, len(expression)),
+                ),
+            )
+            assert result is not None
+            return {
+                (item.label, item.label_details.description): item
+                for item in result.items
+                if item.label_details
+            }
+
+        first, second = [set(complete(root)) for root in roots[:2]]
+        assert ("РеквизитБухгалтерии", "Бухгалтерия") in first
+        assert ("РеквизитТорговли", "Торговля") in second
+        assert all(origin == "Бухгалтерия" for _, origin in first)
+        assert all(origin == "Торговля" for _, origin in second)
+        ambiguous = complete(roots[2])
+        assert ("РеквизитРасширения", "Расширение") in ambiguous
+        assert "Строка" in ambiguous["Общий", "Бухгалтерия"].detail
+        assert "Число" in ambiguous["Общий", "Торговля"].detail
+        assert set(complete(roots[2], "Спр.Владелец.")) == {
+            ("Фамилия", "Бухгалтерия"),
+            ("ИмяКлиента", "Торговля"),
+        }
+
+        write_object(
+            roots[2],
+            "Организации",
+            {"РеквизитРасширения": "xs:string"},
+            props=adopted
+            + f"<ExtendedConfigurationObject>{first_uuid}</ExtendedConfigurationObject>",
+        )
+        ls.indexer.index_metadata(str(tmp_path))
+        assert {origin for _, origin in complete(roots[2])} == {"Бухгалтерия", "Расширение"}
+        (roots[0] / "Configuration.xml").unlink()
+        ls.indexer.index_metadata(str(tmp_path))
+        assert {origin for _, origin in complete(roots[2])} == {"Расширение"}
+        assert len(ls.symbol_index.metadata_roots()) == 2
+
     def test_query_metadata_completion_uses_resolved_kind(self, tmp_path, monkeypatch) -> None:
         from unittest.mock import MagicMock
 

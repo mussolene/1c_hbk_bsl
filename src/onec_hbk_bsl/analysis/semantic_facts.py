@@ -47,6 +47,7 @@ class FactRevision:
     index: int
     metadata: int
     config: int
+    metadata_scope: tuple[tuple[str, str, float], ...] = ()
 
     @classmethod
     def for_content(

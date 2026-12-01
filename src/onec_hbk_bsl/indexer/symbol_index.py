@@ -14,6 +14,7 @@ Thread-safety is achieved via threading.local() connection pool.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -37,6 +38,7 @@ INDEX_POLICY_VERSION = 2
 
 # SQLite layout version, independent of the workspace discovery policy.
 FILE_ID_SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 CODE_TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS files (
@@ -115,7 +117,7 @@ CREATE TRIGGER IF NOT EXISTS symbols_au AFTER UPDATE ON symbols BEGIN
 END;
 """
 
-STATE_TABLES_SQL = """
+GIT_STATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS git_state (
     id             INTEGER PRIMARY KEY CHECK (id = 1),  -- singleton row
     commit_hash    TEXT,
@@ -125,6 +127,11 @@ CREATE TABLE IF NOT EXISTS git_state (
     index_policy_version INTEGER NOT NULL DEFAULT 2
 );
 
+"""
+
+STATE_TABLES_SQL = (
+    GIT_STATE_TABLE_SQL
+    + """
 -- 1C Configuration metadata tables
 CREATE TABLE IF NOT EXISTS meta_objects (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -134,11 +141,15 @@ CREATE TABLE IF NOT EXISTS meta_objects (
     synonym_ru  TEXT NOT NULL DEFAULT '',
     file_path   TEXT NOT NULL DEFAULT '',
     collection  TEXT NOT NULL DEFAULT '',  -- e.g. 'Справочники', 'Документы'
-    indexed_at  REAL NOT NULL
+    indexed_at  REAL NOT NULL,
+    config_root TEXT NOT NULL DEFAULT '',
+    uuid        TEXT NOT NULL DEFAULT '',
+    adopted     INTEGER NOT NULL DEFAULT 0,
+    base_uuid   TEXT NOT NULL DEFAULT ''
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_meta_objects_name_kind ON meta_objects(name_lower, kind);
-CREATE INDEX IF NOT EXISTS idx_meta_objects_collection ON meta_objects(collection);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_meta_objects_root_name ON meta_objects(config_root, name_lower, kind);
+CREATE INDEX IF NOT EXISTS idx_meta_objects_root_collection ON meta_objects(config_root, collection, name_lower);
 
 CREATE TABLE IF NOT EXISTS meta_members (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,14 +165,19 @@ CREATE INDEX IF NOT EXISTS idx_meta_members_object ON meta_members(object_id);
 CREATE INDEX IF NOT EXISTS idx_meta_members_name ON meta_members(name_lower);
 
 CREATE TABLE IF NOT EXISTS metadata_state (
-    id           INTEGER PRIMARY KEY CHECK (id = 1),
-    config_root  TEXT NOT NULL DEFAULT '',
+    config_root  TEXT PRIMARY KEY NOT NULL,
     fingerprint  TEXT NOT NULL DEFAULT '',
     object_count INTEGER NOT NULL DEFAULT 0,
     member_count INTEGER NOT NULL DEFAULT 0,
-    indexed_at   REAL NOT NULL
+    indexed_at   REAL NOT NULL,
+    name         TEXT NOT NULL DEFAULT '',
+    is_extension INTEGER NOT NULL DEFAULT 0
 );
 """
+)
+
+_DEFAULT_METADATA_ROOT = "COALESCE((SELECT config_root FROM metadata_state ORDER BY is_extension, config_root LIMIT 1), '')"
+_METADATA_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 SYMBOLS_VIEW_SQL = """
 CREATE VIEW IF NOT EXISTS symbols_with_paths AS
@@ -307,7 +323,7 @@ class SymbolIndex:
                 self._initialize_schema()
                 return
             version = self._conn().execute("PRAGMA user_version").fetchone()[0]
-            if version == FILE_ID_SCHEMA_VERSION:
+            if version == SCHEMA_VERSION:
                 return
         # A second opener must wait for the migration before using the new SQL.
         with index_storage_lock(self.db_path, blocking=True) as acquired:
@@ -420,13 +436,13 @@ class SymbolIndex:
     def _initialize_schema(self) -> None:
         conn = self._conn()
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version > FILE_ID_SCHEMA_VERSION:
+        if version > SCHEMA_VERSION:
             self.close()
             raise RuntimeError(f"Unsupported SQLite index schema version: {version}")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(symbols)")}
         if columns and version < FILE_ID_SCHEMA_VERSION:
             try:
-                conn.executescript(STATE_TABLES_SQL)
+                conn.executescript(GIT_STATE_TABLE_SQL)
                 self._migrate_sync(conn)
                 if "file_path" in columns:
                     self._migrate_file_ids(conn)
@@ -435,9 +451,41 @@ class SymbolIndex:
             except sqlite3.DatabaseError as exc:
                 self.close()
                 raise RuntimeError(f"Could not migrate SQLite index {self.db_path}: {exc}") from exc
+        metadata_columns = {row[1] for row in conn.execute("PRAGMA table_info(meta_objects)")}
+        if metadata_columns and "config_root" not in metadata_columns:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DROP INDEX IF EXISTS idx_meta_objects_name_kind")
+                conn.execute("DROP INDEX IF EXISTS idx_meta_objects_collection")
+                conn.execute(
+                    "ALTER TABLE meta_objects ADD COLUMN config_root TEXT NOT NULL DEFAULT ''"
+                )
+                conn.execute("ALTER TABLE meta_objects ADD COLUMN uuid TEXT NOT NULL DEFAULT ''")
+                conn.execute(
+                    "ALTER TABLE meta_objects ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0"
+                )
+                conn.execute(
+                    "ALTER TABLE meta_objects ADD COLUMN base_uuid TEXT NOT NULL DEFAULT ''"
+                )
+                conn.execute(
+                    "UPDATE meta_objects SET config_root = COALESCE((SELECT config_root FROM metadata_state LIMIT 1), '')"
+                )
+                conn.execute("ALTER TABLE metadata_state RENAME TO metadata_state_legacy")
+                conn.execute("""
+                    CREATE TABLE metadata_state (
+                        config_root TEXT PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL,
+                        object_count INTEGER NOT NULL, member_count INTEGER NOT NULL, indexed_at REAL NOT NULL,
+                        name TEXT NOT NULL DEFAULT '', is_extension INTEGER NOT NULL DEFAULT 0)
+                    """)
+                # The next crawl records UUIDs and the extension marker.
+                conn.execute("""
+                    INSERT INTO metadata_state (config_root, fingerprint, object_count, member_count, indexed_at)
+                    SELECT config_root, '', object_count, member_count, indexed_at FROM metadata_state_legacy
+                    """)
+                conn.execute("DROP TABLE metadata_state_legacy")
         conn.executescript(SCHEMA_SQL)
         self._migrate_sync(conn)
-        conn.execute(f"PRAGMA user_version={FILE_ID_SCHEMA_VERSION}")
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod
     def _migrate_file_ids(conn: sqlite3.Connection) -> None:
@@ -1232,9 +1280,17 @@ class SymbolIndex:
     # Metadata write operations
     # ------------------------------------------------------------------
 
-    def upsert_metadata(self, meta_objects: list) -> int:
+    def upsert_metadata(
+        self,
+        meta_objects: list,
+        *,
+        config_root: str = "",
+        fingerprint: str | None = None,
+        name: str = "",
+        is_extension: bool = False,
+    ) -> int:
         """
-        Replace all metadata objects with the provided list.
+        Replace the metadata objects in one configuration partition.
 
         Args:
             meta_objects: List of MetaObject dataclass instances.
@@ -1250,16 +1306,17 @@ class SymbolIndex:
 
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("DELETE FROM meta_members")
-            conn.execute("DELETE FROM meta_objects")
+            conn.execute("DELETE FROM meta_objects WHERE config_root = ?", (config_root,))
 
             for obj in meta_objects:
                 collection = KIND_TO_COLLECTION.get(obj.kind, "")
-                conn.execute(
+                base_uuid = obj.extended_object.strip("{}").casefold()
+                obj_id = conn.execute(
                     """
                     INSERT OR REPLACE INTO meta_objects
-                        (name, name_lower, kind, synonym_ru, file_path, collection, indexed_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                        (name, name_lower, kind, synonym_ru, file_path, collection, indexed_at,
+                         config_root, uuid, adopted, base_uuid)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         obj.name,
@@ -1269,15 +1326,12 @@ class SymbolIndex:
                         obj.file_path,
                         collection,
                         now,
+                        config_root,
+                        obj.uuid.casefold(),
+                        obj.adopted,
+                        base_uuid if _METADATA_UUID.fullmatch(base_uuid) else "",
                     ),
-                )
-                obj_row = conn.execute(
-                    "SELECT id FROM meta_objects WHERE name_lower=? AND kind=?",
-                    (obj.name.casefold(), obj.kind),
-                ).fetchone()
-                if obj_row is None:
-                    continue
-                obj_id = obj_row[0]
+                ).lastrowid
 
                 if obj.members:
                     conn.executemany(
@@ -1292,6 +1346,16 @@ class SymbolIndex:
                     )
                     total_members += len(obj.members)
 
+            if fingerprint is not None:
+                self._write_metadata_state(
+                    conn,
+                    config_root,
+                    fingerprint,
+                    len(meta_objects),
+                    total_members,
+                    name,
+                    is_extension,
+                )
         return total_members
 
     def get_metadata_state(self, config_root: str) -> dict[str, Any] | None:
@@ -1301,7 +1365,7 @@ class SymbolIndex:
                 """
                 SELECT config_root, fingerprint, object_count, member_count, indexed_at
                 FROM metadata_state
-                WHERE id = 1 AND config_root = ?
+                WHERE config_root = ?
                 """,
                 (config_root,),
             ).fetchone()
@@ -1319,20 +1383,75 @@ class SymbolIndex:
         """Persist metadata crawl fingerprint and counts."""
         conn = self._conn()
         with conn:
-            conn.execute(
-                """
+            self._write_metadata_state(conn, config_root, fingerprint, object_count, member_count)
+
+    @staticmethod
+    def _write_metadata_state(
+        conn: sqlite3.Connection,
+        config_root: str,
+        fingerprint: str,
+        object_count: int,
+        member_count: int,
+        name: str = "",
+        is_extension: bool = False,
+    ) -> None:
+        conn.execute(
+            """
                 INSERT INTO metadata_state
-                    (id, config_root, fingerprint, object_count, member_count, indexed_at)
-                VALUES (1, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    config_root = excluded.config_root,
+                    (config_root, fingerprint, object_count, member_count, indexed_at, name, is_extension)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(config_root) DO UPDATE SET
                     fingerprint = excluded.fingerprint,
                     object_count = excluded.object_count,
                     member_count = excluded.member_count,
-                    indexed_at = excluded.indexed_at
+                    indexed_at = excluded.indexed_at,
+                    name = excluded.name,
+                    is_extension = excluded.is_extension
                 """,
-                (config_root, fingerprint, object_count, member_count, time.time()),
+            (config_root, fingerprint, object_count, member_count, time.time(), name, is_extension),
+        )
+
+    def metadata_roots(self) -> list[dict[str, Any]]:
+        return self._read_list(
+            lambda conn: conn.execute(
+                "SELECT config_root, name, is_extension, indexed_at FROM metadata_state ORDER BY name, config_root"
+            ).fetchall()
+        )
+
+    def metadata_base_roots(self, extension_root: str) -> set[str]:
+        """Find bases that contain each adopted object of the extension."""
+        return {
+            row["config_root"]
+            for row in self._read_list(
+                lambda conn: conn.execute(
+                    """
+                SELECT c.config_root FROM metadata_state c WHERE NOT c.is_extension
+                AND NOT EXISTS (
+                    SELECT 1 FROM meta_objects a WHERE a.config_root = ? AND a.adopted
+                    AND NOT EXISTS (
+                        SELECT 1 FROM meta_objects b WHERE b.config_root = c.config_root
+                        AND b.kind = a.kind AND b.name_lower = a.name_lower
+                        AND (a.base_uuid = '' OR b.uuid = a.base_uuid)
+                    )
+                )
+                """,
+                    (extension_root,),
+                ).fetchall()
             )
+        }
+
+    def prune_metadata_roots(self, roots: set[str]) -> None:
+        obsolete = [
+            (row["config_root"],)
+            for row in self.metadata_roots()
+            if row["config_root"] not in roots
+        ]
+        if obsolete:
+            conn = self._conn()
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.executemany("DELETE FROM meta_objects WHERE config_root = ?", obsolete)
+                conn.executemany("DELETE FROM metadata_state WHERE config_root = ?", obsolete)
 
     # ------------------------------------------------------------------
     # Metadata read operations
@@ -1344,6 +1463,7 @@ class SymbolIndex:
         member_prefix: str = "",
         *,
         object_kind: str | None = None,
+        config_root: str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Return metadata members for the given object name (case-insensitive).
@@ -1357,80 +1477,53 @@ class SymbolIndex:
         Returns:
             List of member dicts with keys: name, kind, type_info, synonym_ru, object_name, object_kind.
         """
-        name_lo = object_name.casefold()
-        if object_kind is None:
-            obj_row = self._read_optional_row(
-                lambda conn: conn.execute(
-                    "SELECT id, name, kind, synonym_ru FROM meta_objects "
-                    "WHERE name_lower = ? ORDER BY kind LIMIT 1",
-                    (name_lo,),
-                ).fetchone()
-            )
-        else:
-            obj_row = self._read_optional_row(
-                lambda conn: conn.execute(
-                    "SELECT id, name, kind, synonym_ru FROM meta_objects "
-                    "WHERE name_lower = ? AND kind = ? LIMIT 1",
-                    (name_lo, object_kind),
-                ).fetchone()
-            )
-        if obj_row is None:
-            return []
-
-        obj_id = obj_row["id"]
-        obj_name = obj_row["name"]
-        obj_kind = obj_row["kind"]
-
-        if member_prefix:
-            prefix_lo = member_prefix.casefold()
-            rows = self._read_list(
-                lambda conn: conn.execute(
-                    "SELECT name, kind, type_info, synonym_ru FROM meta_members "
-                    "WHERE object_id = ? AND name_lower LIKE ? ORDER BY name_lower",
-                    (obj_id, f"{prefix_lo}%"),
-                ).fetchall()
-            )
-        else:
-            rows = self._read_list(
-                lambda conn: conn.execute(
-                    "SELECT name, kind, type_info, synonym_ru FROM meta_members "
-                    "WHERE object_id = ? ORDER BY name_lower",
-                    (obj_id,),
-                ).fetchall()
-            )
-
-        return [
-            {
-                "name": member["name"],
-                "kind": member["kind"],
-                "type_info": member["type_info"],
-                "synonym_ru": member["synonym_ru"],
-                "object_name": obj_name,
-                "object_kind": obj_kind,
-            }
-            for member in rows
-        ]
+        return self._read_list(
+            lambda conn: conn.execute(
+                """
+                WITH owner AS (
+                    SELECT id, name, kind FROM meta_objects
+                    WHERE config_root = COALESCE(?, (
+                        SELECT config_root FROM metadata_state ORDER BY is_extension, config_root LIMIT 1
+                    ), '')
+                        AND name_lower = ? AND (? IS NULL OR kind = ?)
+                    ORDER BY kind LIMIT 1
+                )
+                SELECT m.name, m.kind, m.type_info, m.synonym_ru,
+                       o.name AS object_name, o.kind AS object_kind
+                FROM owner o JOIN meta_members m ON m.object_id = o.id
+                WHERE m.name_lower LIKE ? ORDER BY m.name_lower
+                """,
+                (
+                    config_root,
+                    object_name.casefold(),
+                    object_kind,
+                    object_kind,
+                    f"{member_prefix.casefold()}%",
+                ),
+            ).fetchall()
+        )
 
     def find_meta_object_candidates(
         self,
         object_name: str,
         *,
         object_kind: str | None = None,
+        config_root: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return deterministic exact-name candidates without guessing across kinds."""
         if object_kind is None:
             return self._read_list(
                 lambda conn: conn.execute(
-                    "SELECT name, kind, synonym_ru, collection FROM meta_objects "
-                    "WHERE name_lower = ? ORDER BY kind, name",
-                    (object_name.casefold(),),
+                    "SELECT name, kind, synonym_ru, collection FROM meta_objects "  # noqa: S608
+                    f"WHERE config_root = COALESCE(?, {_DEFAULT_METADATA_ROOT}) AND name_lower = ? ORDER BY kind, name",
+                    (config_root, object_name.casefold()),
                 ).fetchall()
             )
         return self._read_list(
             lambda conn: conn.execute(
-                "SELECT name, kind, synonym_ru, collection FROM meta_objects "
-                "WHERE name_lower = ? AND kind = ? ORDER BY name",
-                (object_name.casefold(), object_kind),
+                "SELECT name, kind, synonym_ru, collection FROM meta_objects "  # noqa: S608
+                f"WHERE config_root = COALESCE(?, {_DEFAULT_METADATA_ROOT}) AND name_lower = ? AND kind = ? ORDER BY name",
+                (config_root, object_name.casefold(), object_kind),
             ).fetchall()
         )
 
@@ -1440,7 +1533,11 @@ class SymbolIndex:
         return candidates[0] if candidates else None
 
     def find_meta_objects_by_collection(
-        self, collection: str, prefix: str = ""
+        self,
+        collection: str,
+        prefix: str = "",
+        *,
+        config_root: str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Return all objects in a 1C global collection (e.g. 'Справочники').
@@ -1453,17 +1550,17 @@ class SymbolIndex:
             prefix_lo = prefix.casefold()
             return self._read_list(
                 lambda conn: conn.execute(
-                    "SELECT name, kind, synonym_ru FROM meta_objects "
-                    "WHERE collection = ? AND name_lower LIKE ? ORDER BY name_lower LIMIT 100",
-                    (collection, f"{prefix_lo}%"),
+                    "SELECT name, kind, synonym_ru FROM meta_objects "  # noqa: S608
+                    f"WHERE config_root = COALESCE(?, {_DEFAULT_METADATA_ROOT}) AND collection = ? AND name_lower LIKE ? ORDER BY name_lower LIMIT 100",
+                    (config_root, collection, f"{prefix_lo}%"),
                 ).fetchall()
             )
         else:
             return self._read_list(
                 lambda conn: conn.execute(
-                    "SELECT name, kind, synonym_ru FROM meta_objects "
-                    "WHERE collection = ? ORDER BY name_lower LIMIT 100",
-                    (collection,),
+                    "SELECT name, kind, synonym_ru FROM meta_objects "  # noqa: S608
+                    f"WHERE config_root = COALESCE(?, {_DEFAULT_METADATA_ROOT}) AND collection = ? ORDER BY name_lower LIMIT 100",
+                    (config_root, collection),
                 ).fetchall()
             )
 

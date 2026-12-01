@@ -626,7 +626,7 @@ function buildClientOptions(
     ...(vscode.workspace.workspaceFolders?.length
       ? {
           synchronize: {
-            fileEvents: vscode.workspace.createFileSystemWatcher("**/*.{bsl,os}"),
+            fileEvents: vscode.workspace.createFileSystemWatcher("**/*.{bsl,os,xml}"),
           },
         }
       : {}),

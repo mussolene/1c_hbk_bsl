@@ -25,7 +25,12 @@ from onec_hbk_bsl.indexer.metadata_parser import (
     build_metadata_configuration_snapshot,
     crawl_config,
 )
-from onec_hbk_bsl.indexer.symbol_index import INDEX_POLICY_VERSION, STATE_TABLES_SQL, SymbolIndex
+from onec_hbk_bsl.indexer.symbol_index import (
+    INDEX_POLICY_VERSION,
+    SCHEMA_VERSION,
+    STATE_TABLES_SQL,
+    SymbolIndex,
+)
 
 # ---------------------------------------------------------------------------
 # Sample data
@@ -402,7 +407,9 @@ class TestSchemaMigration:
                 INSERT INTO symbols_fts(symbols_fts) VALUES ('rebuild');
                 """)
             conn.executescript(STATE_TABLES_SQL)
-            conn.execute("INSERT INTO metadata_state VALUES (1, '/workspace', 'digest', 2, 3, 1)")
+            conn.execute(
+                "INSERT INTO metadata_state (config_root, fingerprint, object_count, member_count, indexed_at) VALUES ('/workspace', 'digest', 2, 3, 1)"
+            )
 
     def test_first_open_migrates_old_paths_and_rebuilds_fts(self, tmp_path: Path) -> None:
         db = tmp_path / "legacy.sqlite"
@@ -425,7 +432,7 @@ class TestSchemaMigration:
                 assert idx.get_metadata_state("/workspace")["fingerprint"] == "digest"
                 assert idx.get_indexed_files() == {symbol["file_path"], "/workspace/Вызов.bsl"}
                 conn = idx._conn()
-                assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+                assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
                 assert conn.execute("SELECT id FROM calls").fetchone()[0] == 29
                 assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
                 for table in ("symbols", "calls"):
@@ -434,6 +441,42 @@ class TestSchemaMigration:
                     }
             finally:
                 idx.close()
+
+    def test_metadata_partition_migration_preserves_existing_members(self, tmp_path: Path) -> None:
+        db = tmp_path / "index.sqlite"
+        SymbolIndex(str(db)).close()
+        with sqlite3.connect(db) as conn:
+            conn.executescript("""
+                DROP TABLE meta_members;
+                DROP TABLE meta_objects;
+                DROP TABLE metadata_state;
+                CREATE TABLE meta_objects (
+                    id INTEGER PRIMARY KEY, name TEXT, name_lower TEXT, kind TEXT,
+                    synonym_ru TEXT, file_path TEXT, collection TEXT, indexed_at REAL
+                );
+                CREATE UNIQUE INDEX idx_meta_objects_name_kind ON meta_objects(name_lower, kind);
+                CREATE TABLE meta_members (
+                    id INTEGER PRIMARY KEY, object_id INTEGER REFERENCES meta_objects(id) ON DELETE CASCADE,
+                    name TEXT, name_lower TEXT, kind TEXT, type_info TEXT, synonym_ru TEXT
+                );
+                CREATE TABLE metadata_state (
+                    id INTEGER PRIMARY KEY, config_root TEXT, fingerprint TEXT,
+                    object_count INTEGER, member_count INTEGER, indexed_at REAL
+                );
+                INSERT INTO meta_objects VALUES (1, 'Организации', 'организации', 'Catalog', '',
+                    '/first/Catalogs/Организации.xml', 'Справочники', 1);
+                INSERT INTO meta_members VALUES (1, 1, 'ИНН', 'инн', 'attribute', 'xs:string', '');
+                INSERT INTO metadata_state VALUES (1, '/first', 'old', 1, 1, 1);
+                PRAGMA user_version=1;
+            """)
+        index = SymbolIndex(str(db))
+        try:
+            assert index.get_meta_members("Организации", config_root="/first")[0]["name"] == "ИНН"
+            assert not index.get_meta_members("Организации", config_root="/second")
+            assert index.get_metadata_state("/first")["fingerprint"] == ""
+            assert index._conn().execute("PRAGMA foreign_key_check").fetchall() == []
+        finally:
+            index.close()
 
     def test_failed_file_id_migration_rolls_back_and_retries(self, tmp_path: Path) -> None:
         db = tmp_path / "legacy.sqlite"
@@ -483,7 +526,7 @@ class TestSchemaMigration:
         idx = SymbolIndex(str(db))
         try:
             assert idx.find_symbol("Заказ")[0]["id"] == 17
-            assert idx._conn().execute("PRAGMA user_version").fetchone()[0] == 1
+            assert idx._conn().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         finally:
             idx.close()
 

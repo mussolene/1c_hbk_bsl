@@ -32,6 +32,8 @@ import re as _re
 import threading
 import urllib.parse
 import urllib.request
+from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import CancelledError, Future
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -83,6 +85,7 @@ from lsprotocol.types import (
     Command,
     CompletionItem,
     CompletionItemKind,
+    CompletionItemLabelDetails,
     CompletionList,
     CompletionOptions,
     CompletionParams,
@@ -135,6 +138,7 @@ from lsprotocol.types import (
     SemanticTokens,
     SemanticTokensLegend,
     SemanticTokensParams,
+    ServerCompletionItemOptions,
     SignatureHelp,
     SignatureHelpParams,
     SignatureInformation,
@@ -186,6 +190,7 @@ from onec_hbk_bsl.indexer.db_path import resolve_index_db_path
 from onec_hbk_bsl.indexer.incremental import IncrementalIndexer
 from onec_hbk_bsl.indexer.metadata_registry import (
     ALL_COLLECTION_NAMES_RU,
+    FOLDER_TO_KIND,
     KIND_TO_COLLECTION,
     META_COLLECTION_ALIASES,
     METADATA_ROOT_NAME,
@@ -947,11 +952,17 @@ def on_did_change_workspace_folders(
 def on_did_change_watched_files(ls: BslLanguageServer, params: DidChangeWatchedFilesParams) -> None:
     """Batch changed source paths through the existing workspace index worker."""
     batches: dict[WorkspaceId, set[str]] = {}
+    metadata_changes: set[WorkspaceId] = set()
     if ls._shutdown_event.is_set():
         return
     for event in params.changes:
-        path = str(Path(_uri_to_path(event.uri)).resolve())
-        if Path(path).suffix.casefold() not in {".bsl", ".os"}:
+        file = Path(_uri_to_path(event.uri)).resolve()
+        path = str(file)
+        suffix = file.suffix.casefold()
+        metadata = suffix == ".xml" and (
+            file.name in {"Configuration.xml", "Form.xml"} or file.parent.name in FOLDER_TO_KIND
+        )
+        if not metadata and suffix not in {".bsl", ".os"}:
             continue
         try:
             entry = ls.workspace_registry.owner_for_path(path)
@@ -959,9 +970,15 @@ def on_did_change_watched_files(ls: BslLanguageServer, params: DidChangeWatchedF
             continue
         if entry.index_mode == "off":
             continue
-        batches.setdefault(entry.workspace_id, set()).add(path)
+        if metadata:
+            metadata_changes.add(entry.workspace_id)
+        else:
+            batches.setdefault(entry.workspace_id, set()).add(path)
+    for workspace_id in metadata_changes:
+        _schedule_workspace_reindex(ls, workspace_id.root, reason="watched-metadata")
     for workspace_id, paths in batches.items():
-        _schedule_workspace_reindex(ls, workspace_id.root, reason="watched-files", files=paths)
+        if workspace_id not in metadata_changes:
+            _schedule_workspace_reindex(ls, workspace_id.root, reason="watched-files", files=paths)
 
 
 @server.feature(TEXT_DOCUMENT_DID_OPEN)
@@ -2761,9 +2778,153 @@ _COMPLETION_KIND_MAP = {
 
 @server.feature(
     TEXT_DOCUMENT_COMPLETION,
-    CompletionOptions(trigger_characters=["."]),
+    CompletionOptions(
+        trigger_characters=["."],
+        completion_item=ServerCompletionItemOptions(label_details_support=True),
+    ),
 )
 def on_completion(ls: BslLanguageServer, params: CompletionParams) -> CompletionList | None:
+    uri = params.text_document.uri
+    path = _uri_to_path(uri)
+    index = ls.symbol_index_for_path(path)
+    content = ls._doc_get(uri, "")
+    document_context = _get_lsp_document_context(ls, uri, content, allow_sync_build=False)
+    lines = document_context.snapshot.lines if document_context else content.splitlines()
+    if params.position.line >= len(lines):
+        return None
+    prefix_line = (
+        lines[params.position.line]
+        .encode("utf-16-le")[: params.position.character * 2]
+        .decode("utf-16-le", errors="ignore")
+    )
+    sources = _completion_metadata_sources(index, path) if "." in prefix_line else []
+    if not sources:
+        return _complete_in_configuration(
+            ls, params, index, index, content, prefix_line, document_context
+        )
+    matches: list[CompletionItem] = []
+    seen: set[tuple[str, str | None, str]] = set()
+    for group, source in enumerate(sources):
+        result = _complete_in_configuration(
+            ls, params, index, source, content, prefix_line, document_context
+        )
+        for item in result.items:
+            description = item.label_details.description if item.label_details else None
+            key = (item.label, item.detail, description or "")
+            if key in seen:
+                continue
+            seen.add(key)
+            if description is not None and len(sources) > 1:
+                item.sort_text = f"{group:03d}:{item.sort_text or item.label.casefold()}"
+            matches.append(item)
+    return CompletionList(is_incomplete=False, items=matches)
+
+
+@dataclass(frozen=True)
+class _CompletionMetadata:
+    """One base candidate, optionally overlaid with the active extension."""
+
+    index: SymbolIndex
+    roots: tuple[tuple[str, str, float], ...]
+
+    def has_metadata(self) -> bool:
+        return bool(self.roots)
+
+    def get_meta_members(
+        self,
+        name: str,
+        prefix: str = "",
+        *,
+        object_kind: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return self._overlay(
+            (
+                self.index.get_meta_members(name, prefix, object_kind=object_kind, config_root=root)
+                for root, _, _ in self.roots
+            ),
+        )
+
+    def find_meta_objects_by_collection(
+        self, collection: str, prefix: str = ""
+    ) -> list[dict[str, Any]]:
+        return self._overlay(
+            (
+                self.index.find_meta_objects_by_collection(collection, prefix, config_root=root)
+                for root, _, _ in self.roots
+            ),
+        )
+
+    def find_meta_object_candidates(
+        self,
+        name: str,
+        *,
+        object_kind: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return self._overlay(
+            (
+                self.index.find_meta_object_candidates(
+                    name, object_kind=object_kind, config_root=root
+                )
+                for root, _, _ in self.roots
+            ),
+        )
+
+    def find_meta_object(self, name: str) -> dict[str, Any] | None:
+        return next(iter(self.find_meta_object_candidates(name)), None)
+
+    def _overlay(self, rows: Iterable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        merged: dict[tuple[str, str], dict[str, Any]] = {}
+        for (_, name, _), partition in zip(self.roots, rows, strict=True):
+            for row in partition:
+                key = (row["name"].casefold(), row["kind"])
+                previous = merged.get(key)
+                if previous is not None and (previous.get("type_info") or not row.get("type_info")):
+                    continue
+                merged[key] = {**row, "configuration_name": name}
+        return list(merged.values())
+
+
+def _completion_metadata_sources(index: SymbolIndex, path: str) -> list[_CompletionMetadata]:
+    roots = index.metadata_roots()
+    if not roots:
+        return []
+    path = Path(path).resolve()
+    owners = [row for row in roots if path.is_relative_to(Path(row["config_root"]))]
+    bases = [row for row in roots if not row["is_extension"]]
+    same_names = Counter(row["name"] for row in roots)
+
+    def info(row: dict[str, Any]) -> tuple[str, str, float]:
+        root = row["config_root"]
+        name = row["name"] or Path(root).name
+        if same_names[row["name"]] > 1:
+            name = f"{name} ({root})"
+        return root, name, row["indexed_at"]
+
+    if not owners:
+        return [_CompletionMetadata(index, (info(row),)) for row in bases or roots]
+    owner = max(owners, key=lambda row: len(Path(row["config_root"]).parts))
+    owned = info(owner)
+    if owner["is_extension"]:
+        compatible = index.metadata_base_roots(owner["config_root"])
+        choices = [
+            _CompletionMetadata(index, (owned, info(row)))
+            for row in bases
+            if row["config_root"] in compatible
+        ]
+        if choices:
+            return choices
+    return [_CompletionMetadata(index, (owned,))]
+
+
+def _complete_in_configuration(
+    ls: BslLanguageServer,
+    params: CompletionParams,
+    index: SymbolIndex,
+    metadata: SymbolIndex | _CompletionMetadata,
+    content: str,
+    prefix_line: str,
+    document_context: _LspDocumentContext | None,
+) -> CompletionList:
     """
     Provide completion suggestions at the cursor position.
 
@@ -2775,20 +2936,7 @@ def on_completion(ls: BslLanguageServer, params: CompletionParams) -> Completion
     """
     uri = params.text_document.uri
     path = _uri_to_path(uri)
-    index = ls.symbol_index_for_path(path)
     pos = params.position
-    content = ls._doc_get(uri, "")
-    document_context = _get_lsp_document_context(ls, uri, content, allow_sync_build=False)
-    lines = document_context.snapshot.lines if document_context else content.splitlines()
-
-    if pos.line >= len(lines):
-        return None
-
-    line_text = lines[pos.line]
-    prefix_line = line_text.encode("utf-16-le")[: pos.character * 2].decode(
-        "utf-16-le", errors="ignore"
-    )
-
     items: list[CompletionItem] = []
 
     # ---- member access: Obj.Prefix ----------------------------------------
@@ -2800,7 +2948,7 @@ def on_completion(ls: BslLanguageServer, params: CompletionParams) -> Completion
         member_prefix = prefix_line[dot_idx + 1 :]
 
         typed_items = _typed_member_completions(
-            ls, index, uri, content, pos.line, before_dot, member_prefix, document_context
+            ls, metadata, uri, content, pos.line, before_dot, member_prefix, document_context
         )
         if typed_items is not None:
             return CompletionList(is_incomplete=False, items=typed_items)
@@ -2894,7 +3042,7 @@ def on_completion(ls: BslLanguageServer, params: CompletionParams) -> Completion
             )
             query_context = (
                 _query_metadata_fact_before_dot(
-                    _lsp_semantic_facts(ls, path, document_context),
+                    _lsp_semantic_facts(ls, path, document_context, metadata=metadata),
                     pos.line,
                     dot_idx,
                     prefix_line,
@@ -2908,9 +3056,9 @@ def on_completion(ls: BslLanguageServer, params: CompletionParams) -> Completion
                 meta_obj_name = query_context.name
                 metadata_kind = query_context.collection
             else:
-                meta_obj_name = _metadata_object_name_from_chain(index, before_dot) or obj_name
+                meta_obj_name = _metadata_object_name_from_chain(metadata, before_dot) or obj_name
             items = _meta_dot_completions(
-                index,
+                metadata,
                 meta_obj_name,
                 member_prefix,
                 object_kind=metadata_kind,
@@ -3029,7 +3177,7 @@ def _generate_doc_comment_at_line(
 
 
 def _metadata_object_name_from_chain(
-    index: SymbolIndex,
+    index: SymbolIndex | _CompletionMetadata,
     chain_expr: str,
 ) -> str | None:
     """Resolve a metadata object name from a dotted expression.
@@ -3099,7 +3247,7 @@ _OBJECT_MEMBER_KINDS = frozenset({"attribute", "tabular_section", "enum_value"})
 
 def _typed_member_completions(
     ls: BslLanguageServer,
-    index: SymbolIndex,
+    index: SymbolIndex | _CompletionMetadata,
     uri: str,
     content: str,
     line: int,
@@ -3215,7 +3363,7 @@ def _typed_member_completions(
 
 
 def _meta_dot_completions(
-    index: SymbolIndex,
+    index: SymbolIndex | _CompletionMetadata,
     obj_name: str,
     member_prefix: str,
     *,
@@ -3270,6 +3418,7 @@ def _meta_dot_completions(
                     label=label,
                     kind=CompletionItemKind.Module,
                     detail=" | ".join(detail_parts),
+                    label_details=_completion_origin(meta_obj),
                     documentation=f"Объект метаданных коллекции `{collection}`",
                     insert_text=label,
                 )
@@ -3314,6 +3463,7 @@ def _meta_dot_completions(
                 label=label,
                 kind=ck,
                 detail=" | ".join(detail_parts),
+                label_details=_completion_origin(member),
                 documentation=(
                     f"{kind_ru} объекта `{member.get('object_kind', '')}.{member.get('object_name', obj_name)}`"
                 ),
@@ -3321,6 +3471,11 @@ def _meta_dot_completions(
             )
         )
     return items
+
+
+def _completion_origin(row: dict[str, Any]) -> CompletionItemLabelDetails | None:
+    source = row.get("configuration_name")
+    return CompletionItemLabelDetails(description=source) if source else None
 
 
 # ---------------------------------------------------------------------------
@@ -3377,6 +3532,8 @@ def _lsp_semantic_facts(
     ls: BslLanguageServer,
     path: str,
     context: _LspDocumentContext,
+    *,
+    metadata: SymbolIndex | _CompletionMetadata | None = None,
 ) -> Any:
     """Bind open-document facts to the owning workspace semantic revisions."""
     revisions = ls.workspace_run_context_for_path(path).revisions
@@ -3385,8 +3542,9 @@ def _lsp_semantic_facts(
         index=revisions.index,
         metadata=revisions.metadata,
         config=revisions.config,
+        metadata_scope=metadata.roots if isinstance(metadata, _CompletionMetadata) else (),
     )
-    index = ls.symbol_index_for_path(path)
+    index = metadata if metadata is not None else ls.symbol_index_for_path(path)
     metadata_resolver = None
     if getattr(index, "has_metadata", lambda: False)():
 

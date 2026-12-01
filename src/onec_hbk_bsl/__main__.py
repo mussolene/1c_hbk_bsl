@@ -377,7 +377,9 @@ def _run_index(
         index.close()
         return 0
 
-    result = IncrementalIndexer(index=index).index_workspace(workspace, force=force)
+    result = IncrementalIndexer(index=index).index_workspace(
+        workspace, force=force, background_metadata=False
+    )
     print(json.dumps({"db_path": db_path, **result}, ensure_ascii=False))
     index.close()
     return 0

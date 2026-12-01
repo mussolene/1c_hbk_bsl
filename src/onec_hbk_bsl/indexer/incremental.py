@@ -25,9 +25,10 @@ from onec_hbk_bsl.indexer.db_path import cleanup_corrupt_index_storage, index_st
 from onec_hbk_bsl.indexer.discovery import is_discovery_dir
 from onec_hbk_bsl.indexer.metadata_parser import (
     crawl_config,
-    find_config_root,
     find_edt_configuration_marker,
+    iter_config_roots,
     iter_metadata_input_xmls,
+    read_configuration_root,
 )
 from onec_hbk_bsl.indexer.symbol_index import INDEX_POLICY_VERSION, SymbolIndex
 from onec_hbk_bsl.parser.bsl_parser import BslParser
@@ -127,7 +128,9 @@ class IncrementalIndexer:
     # Public API
     # ------------------------------------------------------------------
 
-    def index_workspace(self, workspace: str, force: bool = False) -> dict:
+    def index_workspace(
+        self, workspace: str, force: bool = False, *, background_metadata: bool = True
+    ) -> dict:
         """
         Index (or incrementally update) a BSL workspace.
 
@@ -151,10 +154,13 @@ class IncrementalIndexer:
                 return {"indexed": 0, "skipped": 0, "errors": 0, "locked": True}
             cleanup_corrupt_index_storage(self.index.db_path)
             result = self._index_workspace_locked(workspace, force=force)
+            if not background_metadata:
+                self._index_metadata_locked(workspace, force=force)
             self.index.checkpoint(truncate=True)
 
         # Metadata uses the same writer lock in its own background pass.
-        self._start_metadata_indexing(workspace)
+        if background_metadata:
+            self._start_metadata_indexing(workspace)
         return result
 
     def _index_workspace_locked(self, workspace: str, *, force: bool) -> dict:
@@ -215,10 +221,14 @@ class IncrementalIndexer:
     def _index_metadata_locked(
         self, workspace: str, config_root: str | None = None, *, force: bool = False
     ) -> dict:
-        resolved_config_root = (
-            Path(config_root).resolve() if config_root else find_config_root(workspace)
+        roots = (
+            [str(Path(config_root).resolve())]
+            if config_root
+            else [str(root.resolve()) for root in iter_config_roots(workspace)]
         )
-        if resolved_config_root is None:
+        if not config_root:
+            self.index.prune_metadata_roots(set(roots))
+        if not roots:
             edt_mdo = find_edt_configuration_marker(workspace)
             if edt_mdo is not None:
                 logger.debug(
@@ -233,7 +243,18 @@ class IncrementalIndexer:
             logger.debug("No 1C config root found in %s — skipping metadata indexing", workspace)
             return {"skipped": True}
 
-        config_root = str(resolved_config_root)
+        results = [self._index_configuration(root, force=force) for root in roots]
+        if len(results) == 1:
+            return results[0]
+        summary = {key: sum(result[key] for result in results) for key in ("objects", "members")}
+        errors = [result["error"] for result in results if "error" in result]
+        if errors:
+            summary["error"] = "; ".join(errors)
+        if all(result.get("skipped") for result in results):
+            summary.update(skipped=True, reason="metadata_unchanged")
+        return summary
+
+    def _index_configuration(self, config_root: str, *, force: bool) -> dict:
         fingerprint = self._metadata_fingerprint(config_root)
         if not force:
             cached_state = self.index.get_metadata_state(config_root)
@@ -249,12 +270,13 @@ class IncrementalIndexer:
         logger.info("Indexing 1C metadata from %s", config_root)
         try:
             meta_objects = crawl_config(config_root)
-            total_members = self.index.upsert_metadata(meta_objects)
-            self.index.save_metadata_state(
+            config = read_configuration_root(Path(config_root) / "Configuration.xml")
+            total_members = self.index.upsert_metadata(
+                meta_objects,
                 config_root=config_root,
                 fingerprint=fingerprint,
-                object_count=len(meta_objects),
-                member_count=total_members,
+                name=config.name or Path(config_root).name,
+                is_extension=config.is_extension,
             )
             logger.info(
                 "Metadata indexed: %d objects, %d members",
