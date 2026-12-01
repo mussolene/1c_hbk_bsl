@@ -45,10 +45,18 @@ export const externalMetadataFiles = {
   "Content.xml": "ExchangePlanContent", "AdditionalIndexes.xml": "AdditionalIndexes", "Schedule.xml": "JobSchedule",
 } as const;
 type ExternalMetadataKind = typeof externalMetadataFiles[keyof typeof externalMetadataFiles] | typeof compositionRoot;
-export type MetadataMergeKind = "Configuration" | "Subsystem" | "Rights" | ExternalMetadataKind;
+export const objectMetadataDirectories = { Catalogs: "Catalog", Documents: "Document" } as const;
+type ObjectMetadataKind = typeof objectMetadataDirectories[keyof typeof objectMetadataDirectories];
+export type MetadataMergeKind = "Configuration" | "Subsystem" | "Rights" | ExternalMetadataKind | ObjectMetadataKind;
+const objectChildKinds = new Set(["Attribute", "TabularSection", "Command"]);
 export function comparisonKind(filename: string): "Form" | MetadataMergeKind | undefined {
   const basename = path.basename(filename);
   const ext = path.dirname(filename);
+  const objectDirectory = path.basename(ext);
+  if (path.extname(filename) === ".xml" && Object.hasOwn(objectMetadataDirectories, objectDirectory) &&
+      existsSync(path.join(ext, "..", "Configuration.xml"))) {
+    return objectMetadataDirectories[objectDirectory as keyof typeof objectMetadataDirectories];
+  }
   const category = path.basename(path.dirname(path.dirname(ext)));
   if (basename === "Form.xml") return "Form";
   if (basename === "Configuration.xml") return "Configuration";
@@ -62,7 +70,7 @@ export function comparisonKind(filename: string): "Form" | MetadataMergeKind | u
     }
   }
   if (path.extname(filename) !== ".xml") return;
-  let directory = path.dirname(filename);
+  let directory = ext;
   while (path.basename(directory) === "Subsystems") {
     const parent = path.dirname(directory);
     if (existsSync(path.join(parent, "Configuration.xml"))) return "Subsystem";
@@ -289,6 +297,15 @@ function childText(node: Element, local: string): string | undefined {
   return node.children.find((child) => child.tag.local === local && child.tag.uri === node.tag.uri)?.text.trim() || undefined;
 }
 
+function objectChild(node: Element, parent: string): boolean {
+  return parent === "ChildObjects" && node.tag.uri === metadataNamespace && objectChildKinds.has(node.tag.local);
+}
+
+function objectChildName(node: Element): string | undefined {
+  const properties = node.children.find((child) => child.tag.local === "Properties" && child.tag.uri === metadataNamespace);
+  return properties && childText(properties, "Name");
+}
+
 function restrictionFields(node: Element): string[] {
   const fields = node.children.filter(({ tag }) => tag.uri === rightsNamespace && tag.local === "field")
     .map(({ text }) => text.trim());
@@ -297,6 +314,7 @@ function restrictionFields(node: Element): string[] {
 
 const metadataLabels: Record<string, string> = {
   MetaDataObject: "Метаданные", Configuration: "Конфигурация", Subsystem: "Подсистема",
+  Catalog: "Справочник", Document: "Документ", Attribute: "Реквизит", TabularSection: "Табличная часть", Command: "Команда",
   Properties: "Свойства", ChildObjects: "Дочерние объекты", Content: "Состав подсистемы",
   DefaultRoles: "Роли по умолчанию", InternalInfo: "Внутренние идентификаторы",
   Name: "Имя", Synonym: "Синоним", Comment: "Комментарий",
@@ -432,14 +450,24 @@ class Merge {
 
   constructor(private readonly priority: Side, private readonly metadata?: MetadataMergeKind) {}
 
+  private get objectMetadata(): boolean {
+    return this.metadata === "Catalog" || this.metadata === "Document";
+  }
+
   private memberKey(node: Element, parent: string): string {
     if (node.opaque) return JSON.stringify([node.tag.uri, node.tag.local, "block"]);
+    if (this.objectMetadata && objectChild(node, parent)) {
+      return JSON.stringify([node.tag.uri, node.tag.local, node.tag.attributes.uuid?.value.toLowerCase()]);
+    }
     const member = this.metadata ? metadataMember(node, parent) : undefined;
     return member === undefined ? key(node) : JSON.stringify([node.tag.uri, node.tag.local, member.toLowerCase()]);
   }
 
   private title(node: Element, parent: string): string {
     if (!this.metadata) return label(node);
+    if (this.objectMetadata && objectChild(node, parent)) {
+      return [metadataLabels[node.tag.local], objectChildName(node)].filter(Boolean).join(" ");
+    }
     const member = metadataMember(node, parent);
     if (member && parent === "CommandsOrder") return [name(node), childText(node, "CommandGroup")].filter(Boolean).join(" · ");
     if (member && node.tag.uri === predefinedNamespace) return childText(node, "Name") ?? member;
@@ -554,7 +582,9 @@ class Merge {
         (node.tag.local === "Item" && parent?.parent === "ExchangePlanContent"));
     const atomicComposition = this.metadata === compositionRoot && parent?.parent === compositionRoot &&
       ["parameter", "settingsVariant"].includes(node.tag.local);
-    if (!base || !left || !right || typeDescription || atomicRight || atomicExternal || atomicComposition ||
+    const atomicObject = this.objectMetadata && node.tag.uri === metadataNamespace &&
+      (node.tag.local === "InternalInfo" || node.tag.local === "Type" && parent?.parent === "Properties");
+    if (!base || !left || !right || typeDescription || atomicRight || atomicExternal || atomicComposition || atomicObject ||
         node.opaque || !nodes.some((item) => item?.children.length) ||
         nodes.some((item, index) => item && (item.tag.name !== node.tag.name || item.tag.uri !== node.tag.uri ||
           item.gaps.some((gap) => gap.trim()) ||
@@ -563,7 +593,7 @@ class Merge {
       if (nodes.some((item) => item?.children.length || Object.keys(item?.tag.attributes ?? {}).length)) {
         describeProperties(nodes, [], properties, (child) => this.title(child, node.tag.local));
       }
-      return raw(this.select(nodes, same, summary, location, kind, properties, roles || !!external));
+      return raw(this.select(nodes, same, summary, location, kind, properties, roles || !!external || atomicObject));
     }
 
     const headerFields = attributeChanges(nodes, []);
@@ -618,11 +648,12 @@ class Merge {
     const orderLocation = { ...location, keys: [...location.keys, "@order"], labels: [...location.labels, "Порядок элементов"] };
     const renderOrder = (keys: string[]): string => keys.map((key) =>
       this.title((left.get(key) ?? right.get(key))!, location.parent)).join(", ");
-    const orderedExternal = this.metadata === "CommandInterface" &&
+    const requireOrderReview = this.metadata === "CommandInterface" &&
       ["CommandsOrder", "GroupsOrder", "SubsystemsOrder"].includes(location.parent) ||
       this.metadata === "HomePageWorkArea" && pageColumns.has(location.parent) ||
-      this.metadata === "PredefinedData" && ["PredefinedData", "ChildItems"].includes(location.parent);
-    const chosen = this.select([common, l, r], sameOrder, renderOrder, orderLocation, "edit", undefined, orderedExternal);
+      this.metadata === "PredefinedData" && ["PredefinedData", "ChildItems"].includes(location.parent) ||
+      this.objectMetadata && location.parent === "ChildObjects";
+    const chosen = this.select([common, l, r], sameOrder, renderOrder, orderLocation, "edit", undefined, requireOrderReview);
     if (!this.collection(location.parent)) {
       const positions = new Set<string | undefined>();
       let anchor: string | undefined;
@@ -876,6 +907,39 @@ function validateMetadata(root: Element): string[] {
   if (root.tag.uri !== metadataNamespace) return validateExternal(root);
   const problems: string[] = [];
   const object = root.children[0];
+  if (object.tag.local === "Catalog" || object.tag.local === "Document") {
+    const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+    if (!uuidPattern.test(object.tag.attributes.uuid?.value ?? "")) problems.push("У объекта отсутствует корректный UUID.");
+    const visitMembers = (owner: Element, ownerPath: string): void => {
+      const members = owner.children.find((child) => child.tag.local === "ChildObjects" && child.tag.uri === metadataNamespace);
+      const names = new Set<string>();
+      const ids = new Set<string>();
+      for (const member of members?.children ?? []) {
+        if (member.tag.uri !== metadataNamespace) continue;
+        const kind = member.tag.local;
+        const inline = objectChild(member, "ChildObjects");
+        const memberName = inline ? objectChildName(member) : metadataMember(member, "ChildObjects");
+        const location = `${ownerPath} / ${memberName ?? kind}`;
+        if (inline) {
+          const uuid = member.tag.attributes.uuid?.value.toLowerCase() ?? "";
+          if (!uuidPattern.test(uuid)) problems.push(`Отсутствует корректный UUID (${location}).`);
+          else if (ids.has(uuid)) problems.push(`Повтор UUID ${uuid} (${location}).`);
+          ids.add(uuid);
+          if (!memberName) problems.push(`Отсутствует имя (${location}).`);
+        }
+        if (memberName) {
+          // Attributes and tabular sections share the object's property namespace.
+          const scope = kind === "TabularSection" ? "Attribute" : kind;
+          const key = `${scope}:${memberName.toLowerCase()}`;
+          if (names.has(key)) problems.push(`Дублируется имя ${memberName} (${ownerPath}).`);
+          names.add(key);
+        }
+        if (kind === "TabularSection") visitMembers(member, location);
+      }
+    };
+    visitMembers(object, metadataLabels[object.tag.local]);
+    return problems;
+  }
   const properties = object.children.find((child) => child.tag.local === "Properties");
   for (const section of [...object.children, ...properties?.children ?? []]) {
     const parent = section.tag.local;
@@ -990,8 +1054,8 @@ function planXml(
     }
     const problems = metadata ? candidates.flatMap(validateMetadata) : [];
     if (metadata === "Rights") problems.push(...rolePolicyProblems(base, left, right));
-    else if ((metadata === "Configuration" || metadata === "Subsystem") &&
-        new Set(candidates.map((source) => source.children[0].tag.attributes.uuid?.value).filter(Boolean)).size > 1) {
+    else if (metadata && candidates[0]?.tag.uri === metadataNamespace &&
+        new Set(candidates.map((source) => source.children[0].tag.attributes.uuid?.value.toLowerCase()).filter(Boolean)).size > 1) {
       problems.push("Версии содержат разные UUID объекта. Проверьте соответствие объектов.");
     }
     if (result) problems.push(...(metadata ? validateMetadata(result) : validate(result, candidates)));

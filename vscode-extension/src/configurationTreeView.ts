@@ -187,14 +187,20 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
       item.tooltip = item.resourceUri.path;
       if (node.kind === "object" || node.kind === "configuration" || node.kind === "extension") {
         const isForm = node.metadataKind === "Form" || node.metadataKind === "CommonForm";
-        const mergeable = node.file === "Configuration.xml" || node.metadataKind === "Subsystem";
-        item.contextValue = mergeable ? "onecMergeableMetadataXml" : isForm ? "onecMetadataForm"
-          : node.moduleFile ? "onecMetadataWithModules" : "onecMetadataSource";
+        const mergeable = node.file === "Configuration.xml" || node.metadataKind === "Subsystem" ||
+          node.metadataKind === "Catalog" || node.metadataKind === "Document";
+        if (mergeable) {
+          item.contextValue = node.moduleFile ? "onecMergeableMetadataWithModules" : "onecMergeableMetadataXml";
+        } else {
+          item.contextValue = isForm ? "onecMetadataForm" : node.moduleFile ? "onecMetadataWithModules" : "onecMetadataSource";
+        }
       }
       if (!node.children) {
         if (node.file.endsWith("/Ext/Form.xml")) item.contextValue = "onecManagedFormXml";
         const comparison = comparisonKind(node.file);
-        if (comparison && comparison !== "Form") item.contextValue = "onecMergeableMetadataXml";
+        if (comparison && comparison !== "Form" && item.contextValue !== "onecMergeableMetadataWithModules") {
+          item.contextValue = "onecMergeableMetadataXml";
+        }
         item.command = node.kind === "binaryForm"
           ? { command: commands.openBinaryForm, title: "Обычная форма 1С", arguments: [element] }
           : node.kind === "module" && node.file.endsWith("/Form.bin")

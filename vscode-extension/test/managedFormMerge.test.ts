@@ -208,6 +208,63 @@ const metadata = (kind: MetadataMergeKind, children: string, properties = "<Name
   + `<${kind} uuid="${uuid}"><Properties>${properties}</Properties><ChildObjects>${children}</ChildObjects></${kind}>`
   + '</MetaDataObject>';
 
+const objectMember = (kind: "Attribute" | "TabularSection", id: number, name: string, properties = "", children = ""): string =>
+  `<${kind} uuid="00000000-0000-0000-0000-${String(id).padStart(12, "0")}">`
+  + `<Properties><Name>${name}</Name>${properties}</Properties>`
+  + (kind === "TabularSection" ? `<ChildObjects>${children}</ChildObjects>` : "")
+  + `</${kind}>`;
+
+test("catalog and document merge renamed attributes, tabular sections and columns by UUID", () => {
+  for (const kind of ["Catalog", "Document"] as const) {
+    const column = objectMember("Attribute", 3, "Сумма", "<Comment>Колонка</Comment>");
+    const otherTable = objectMember("TabularSection", 4, "Другая", "",
+      objectMember("Attribute", 5, "Сумма"));
+    const base = metadata(kind, objectMember("Attribute", 1, "Покупатель", "<Comment>Реквизит</Comment>")
+      + objectMember("TabularSection", 2, "Строки", "", column) + otherTable + "<Form>Основная</Form>");
+    const left = base.replace("Покупатель", "Клиент").replace("Строки", "Товары").replace("Сумма", "Всего");
+    const right = base.replace("Реквизит", "Комментарий реквизита").replace("Колонка", "Комментарий колонки");
+    const plan = planMetadataXml(kind, base, left, right);
+    assert.deepEqual(plan.problems, []);
+    assert.equal(plan.xml, left.replace("Реквизит", "Комментарий реквизита").replace("Колонка", "Комментарий колонки"));
+    assert.equal(plan.changes.length, 5);
+    assert.ok(plan.changes.every(({ kind }) => kind === "edit"));
+    assert.ok(plan.changes.some(({ path, values }) => path.includes("Табличная часть Товары") &&
+      path.includes("Реквизит Всего") && values[0] === "Колонка" && values[2] === "Комментарий колонки"));
+  }
+});
+
+test("duplicate object names after independent additions or renames block both merge priorities", () => {
+  const left = metadata("Catalog", objectMember("Attribute", 1, "Клиент"));
+  const right = metadata("Catalog", objectMember("Attribute", 2, "клиент"));
+  const base = metadata("Catalog", "");
+  for (const mode of ["merge-main", "merge-incoming"] as const) {
+    assert.match(planMetadataXml("Catalog", base, left, right, mode).problems.join(), /Дублируется имя клиент/i);
+  }
+  assert.deepEqual(planMetadataXml("Catalog", base, left, right, "take-incoming").problems, []);
+
+  const starting = metadata("Document", objectMember("TabularSection", 3, "Товары", "",
+    objectMember("Attribute", 1, "Было")));
+  const renamed = starting.replace("Было", "Сумма");
+  const added = starting.replace("</Attribute>", "</Attribute>" + objectMember("Attribute", 2, "сумма"));
+  assert.match(planMetadataXml("Document", starting, renamed, added).problems.join(), /Дублируется имя сумма.*Товары/i);
+});
+
+test("object merge rejects invalid identities and exposes repeated tabular-section names and competing orders", () => {
+  const a = objectMember("TabularSection", 1, "Товары");
+  const b = objectMember("TabularSection", 2, "Услуги");
+  const c = objectMember("TabularSection", 3, "Оплата");
+  const base = metadata("Document", a + b + c);
+  const duplicate = metadata("Document", a + b.replace("Услуги", "товары") + c);
+  assert.match(planMetadataXml("Document", base, duplicate, base).problems.join(), /Дублируется имя товары/);
+  assert.match(planMetadataXml("Document", base, base.replace(' uuid="00000000-0000-0000-0000-000000000001"', ""), base)
+    .problems.join(), /Отсутствует корректный UUID/);
+  assert.match(planMetadataXml("Document", base, base.replace("000000000002", "000000000001"), base)
+    .problems.join(), /Повтор UUID/);
+  const reordered = planMetadataXml("Document", base, metadata("Document", b + a + c), metadata("Document", a + c + b));
+  assert.ok(reordered.changes.some(({ origin, path, resolution }) =>
+    origin === "conflict" && path.at(-1) === "Порядок элементов" && resolution === undefined));
+});
+
 test("configuration merge deduplicates objectively identical additions and retains distinct types and existing order", () => {
   const branch = (members: string) => metadata("Configuration", members);
   const a = "<CommonModule>А</CommonModule>";

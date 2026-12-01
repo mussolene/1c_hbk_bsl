@@ -1,20 +1,22 @@
-import { externalMetadataFiles } from "./managedFormMerge";
+import { externalMetadataFiles, objectMetadataDirectories } from "./managedFormMerge";
 
 export const mergeDriverName = "onec-hbk-xml";
 export const mergeDriverSetting = "onec-hbk.xmlMergeDriver";
 const marker = "# 1C HBK BSL merge driver ";
 const legacyMarker = "# 1C HBK BSL metadata merging";
+const objectMetadataPatterns = Object.keys(objectMetadataDirectories).map((directory) => `/${directory}/*.xml`);
 
 export function metadataMergePatterns(prefix: string): string[] {
   return [prefix ? `${prefix}/**/Ext/Form.xml` : "**/Ext/Form.xml",
     `${prefix}/Configuration.xml`, `${prefix}/Subsystems/*.xml`, `${prefix}/Subsystems/**/Subsystems/*.xml`,
+    ...objectMetadataPatterns.map((pattern) => prefix + pattern),
     `${prefix}/Roles/*/Ext/Rights.xml`, ...Object.keys(externalMetadataFiles).map((file) =>
       file === "Content.xml" ? `${prefix}/ExchangePlans/*/Ext/${file}`
         : file === "Schedule.xml" ? `${prefix}/ScheduledJobs/*/Ext/${file}`
           : `${prefix}/**/Ext/${file}`)];
 }
 
-const legacyPatterns = metadataMergePatterns("");
+const legacyPatterns = metadataMergePatterns("").filter((pattern) => !objectMetadataPatterns.includes(pattern));
 
 function isLegacyRule(line: string): boolean {
   const quoted = /^("(?:[^"\\]|\\.)*") -merge$/.exec(line)?.[1];

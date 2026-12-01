@@ -76,6 +76,20 @@ HBK сопоставляет дочерние объекты по типу и и
 **Сравнить XML метаданных 1С**. После ручного применения результата
 отметьте конфликт разрешённым в Git.
 
+### Слияние XML справочников и документов
+
+Откройте `Catalogs/<Имя>.xml` или `Documents/<Имя>.xml` из дерева конфигурации,
+редактора или списка конфликтов Git и выберите **Сравнить XML метаданных 1С**.
+HBK сопоставляет по UUID реквизиты, табличные части, их колонки и команды.
+Независимые изменения объединяются, в том числе переименование и правка
+свойства одного реквизита. Если внутри одной коллекции появляются дубли имён,
+HBK блокирует применение объединённого результата. Регистр букв не учитывается.
+
+Драйвер в режиме **Для этого клона** применяет те же правила при обычном
+`git merge`. Конфликт можно открыть в HBK или в **Merge Editor VS Code**.
+Драйвер проверяет один файл за вызов. Ссылки на переименованные формы и
+макеты нужно сверять с итоговым деревом файлов.
+
 ### Командный интерфейс и другие XML метаданных
 
 В `CommandInterface.xml` и `MainSectionCommandInterface.xml` команда
@@ -96,7 +110,7 @@ HBK сопоставляет дочерние объекты по типу и и
 | `ScheduledJobs/*/Ext/Schedule.xml` | Расписание целиком. Изменения с двух сторон требуют проверки |
 
 Структурное слияние рассчитано на перечисленные файлы иерархической
-выгрузки. Для XML-описаний справочников, документов, регистров и других
+выгрузки. Для XML-описаний регистров и других пока неподдерживаемых
 объектов, табличных макетов, `ClientApplicationInterface.xml`,
 `Flowchart.xml`, `Help.xml`, `Picture.xml` и `WSDefinition.xml` действуют
 обычные правила Git. Они же действуют для `Form.bin` и линейной выгрузки.
@@ -320,6 +334,20 @@ The local driver covers configuration and subsystem XML. Open unresolved
 files from Git's conflicts list with the HBK command. Mark a conflict
 resolved in Git after applying its resolution manually.
 
+### Merging catalog and document XML
+
+Use **Сравнить XML метаданных 1С** for `Catalogs/<Name>.xml` or
+`Documents/<Name>.xml` from the configuration tree, editor, or Git conflicts
+list. HBK matches attributes, tabular sections, their columns, and commands by
+UUID. Independent changes can merge even when one side renames the item.
+Duplicate names in the same collection block the merged result. Name checks
+are case-insensitive.
+
+With the driver enabled for the clone, ordinary `git merge` follows the same
+rules. Open remaining conflicts in HBK or **Merge Editor VS Code**. The driver
+checks each file on its own. Check references to renamed forms and templates
+against the resulting file tree.
+
 ### Command interface and other metadata XML
 
 For `CommandInterface.xml` and `MainSectionCommandInterface.xml`, HBK shows
@@ -333,7 +361,7 @@ The HBK command and local merge protection also cover
 `AdditionalIndexes.xml`, and scheduled job `Ext/Schedule.xml`.
 
 Structural merging is limited to the supported files in hierarchical
-exports. Regular Git rules apply to individual metadata descriptors,
+exports. Regular Git rules apply to unsupported metadata descriptors such as registers,
 spreadsheet templates, `ClientApplicationInterface.xml`, `Flowchart.xml`,
 `Help.xml`, `Picture.xml`, `WSDefinition.xml`, `Form.bin`, and linear exports.
 Designer generates `ConfigDumpInfo.xml` during export.
