@@ -90,6 +90,19 @@ HBK блокирует применение объединённого резу�
 Драйвер проверяет один файл за вызов. Ссылки на переименованные формы и
 макеты нужно сверять с итоговым деревом файлов.
 
+### Слияние XML перечислений и регистров
+
+Та же команда и локальный Git-драйвер работают с `Enums/<Имя>.xml`,
+`InformationRegisters/<Имя>.xml` и `AccumulationRegisters/<Имя>.xml`.
+HBK сопоставляет по UUID значения перечислений, измерения, ресурсы и
+реквизиты. Дубли имён без учёта регистра букв и несовместимые перестановки
+оставляют конфликт.
+
+Для регистра сведений HBK блокирует результат, если правки обеих веток
+вместе создают новую комбинацию измерений, периодичности и режима записи.
+Для регистра накопления HBK требует проверки, если смена вида регистра
+пересекается со структурными изменениями измерений или ресурсов.
+
 ### Командный интерфейс и другие XML метаданных
 
 В `CommandInterface.xml` и `MainSectionCommandInterface.xml` команда
@@ -110,7 +123,7 @@ HBK блокирует применение объединённого резу�
 | `ScheduledJobs/*/Ext/Schedule.xml` | Расписание целиком. Изменения с двух сторон требуют проверки |
 
 Структурное слияние рассчитано на перечисленные файлы иерархической
-выгрузки. Для XML-описаний регистров и других пока неподдерживаемых
+выгрузки. Для XML-описаний регистров бухгалтерии, регистров расчёта и других пока неподдерживаемых
 объектов, табличных макетов, `ClientApplicationInterface.xml`,
 `Flowchart.xml`, `Help.xml`, `Picture.xml` и `WSDefinition.xml` действуют
 обычные правила Git. Они же действуют для `Form.bin` и линейной выгрузки.
@@ -348,6 +361,19 @@ rules. Open remaining conflicts in HBK or **Merge Editor VS Code**. The driver
 checks each file on its own. Check references to renamed forms and templates
 against the resulting file tree.
 
+### Merging enumeration and register XML
+
+The same command and local driver support `Enums/<Name>.xml`,
+`InformationRegisters/<Name>.xml`, and `AccumulationRegisters/<Name>.xml`.
+HBK matches enumeration values, dimensions, resources, and attributes by
+UUID. Case-insensitive duplicate names and incompatible reordering remain
+conflicts.
+
+For information registers, HBK blocks combined changes that create a new
+combination of dimensions, periodicity, and write mode. For accumulation
+registers, changing the register type in parallel with structural changes
+to dimensions or resources requires review.
+
 ### Command interface and other metadata XML
 
 For `CommandInterface.xml` and `MainSectionCommandInterface.xml`, HBK shows
@@ -361,7 +387,8 @@ The HBK command and local merge protection also cover
 `AdditionalIndexes.xml`, and scheduled job `Ext/Schedule.xml`.
 
 Structural merging is limited to the supported files in hierarchical
-exports. Regular Git rules apply to unsupported metadata descriptors such as registers,
+exports. Regular Git rules apply to unsupported metadata descriptors such as
+accounting or calculation registers,
 spreadsheet templates, `ClientApplicationInterface.xml`, `Flowchart.xml`,
 `Help.xml`, `Picture.xml`, `WSDefinition.xml`, `Form.bin`, and linear exports.
 Designer generates `ConfigDumpInfo.xml` during export.

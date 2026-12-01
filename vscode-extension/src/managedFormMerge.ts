@@ -45,10 +45,15 @@ export const externalMetadataFiles = {
   "Content.xml": "ExchangePlanContent", "AdditionalIndexes.xml": "AdditionalIndexes", "Schedule.xml": "JobSchedule",
 } as const;
 type ExternalMetadataKind = typeof externalMetadataFiles[keyof typeof externalMetadataFiles] | typeof compositionRoot;
-export const objectMetadataDirectories = { Catalogs: "Catalog", Documents: "Document" } as const;
+export const objectMetadataDirectories = {
+  Catalogs: "Catalog", Documents: "Document", Enums: "Enum",
+  InformationRegisters: "InformationRegister", AccumulationRegisters: "AccumulationRegister",
+} as const;
 type ObjectMetadataKind = typeof objectMetadataDirectories[keyof typeof objectMetadataDirectories];
 export type MetadataMergeKind = "Configuration" | "Subsystem" | "Rights" | ExternalMetadataKind | ObjectMetadataKind;
-const objectChildKinds = new Set(["Attribute", "TabularSection", "Command"]);
+export const objectMetadataKinds: ReadonlySet<string> = new Set(Object.values(objectMetadataDirectories));
+const objectFieldKinds = new Set(["Attribute", "TabularSection", "Dimension", "Resource"]);
+const objectChildKinds = new Set([...objectFieldKinds, "Command", "EnumValue"]);
 export function comparisonKind(filename: string): "Form" | MetadataMergeKind | undefined {
   const basename = path.basename(filename);
   const ext = path.dirname(filename);
@@ -315,6 +320,9 @@ function restrictionFields(node: Element): string[] {
 const metadataLabels: Record<string, string> = {
   MetaDataObject: "Метаданные", Configuration: "Конфигурация", Subsystem: "Подсистема",
   Catalog: "Справочник", Document: "Документ", Attribute: "Реквизит", TabularSection: "Табличная часть", Command: "Команда",
+  Enum: "Перечисление", EnumValue: "Значение", InformationRegister: "Регистр сведений",
+  AccumulationRegister: "Регистр накопления", Dimension: "Измерение", Resource: "Ресурс",
+  InformationRegisterPeriodicity: "Периодичность", WriteMode: "Режим записи", RegisterType: "Вид регистра",
   Properties: "Свойства", ChildObjects: "Дочерние объекты", Content: "Состав подсистемы",
   DefaultRoles: "Роли по умолчанию", InternalInfo: "Внутренние идентификаторы",
   Name: "Имя", Synonym: "Синоним", Comment: "Комментарий",
@@ -451,7 +459,7 @@ class Merge {
   constructor(private readonly priority: Side, private readonly metadata?: MetadataMergeKind) {}
 
   private get objectMetadata(): boolean {
-    return this.metadata === "Catalog" || this.metadata === "Document";
+    return this.metadata !== undefined && objectMetadataKinds.has(this.metadata);
   }
 
   private memberKey(node: Element, parent: string): string {
@@ -901,13 +909,45 @@ function rolePolicyProblems(base: Element | undefined, left: Element | undefined
   return [];
 }
 
+function registerPolicyProblem(
+  kind: "InformationRegister" | "AccumulationRegister", base: Element, left: Element, right: Element, result: Element,
+): string | undefined {
+  const information = kind === "InformationRegister";
+  const modeNames = information ? ["InformationRegisterPeriodicity", "WriteMode"] : ["RegisterType"];
+  const structure = (root: Element): [modes: string, fields: string] => {
+    const object = root.children[0];
+    const properties = object.children.find((child) => child.tag.uri === metadataNamespace && child.tag.local === "Properties");
+    const members = object.children.find((child) => child.tag.uri === metadataNamespace && child.tag.local === "ChildObjects");
+    const modes = modeNames.map((name) => properties && childText(properties, name));
+    const fields = members?.children.filter((child) => child.tag.uri === metadataNamespace &&
+      (child.tag.local === "Dimension" || (!information && child.tag.local === "Resource"))).map((child) => {
+      const properties = child.children.find((entry) => entry.tag.uri === metadataNamespace && entry.tag.local === "Properties");
+      const type = properties?.children.find((entry) => entry.tag.uri === metadataNamespace && entry.tag.local === "Type");
+      return [child.tag.local, child.tag.attributes.uuid?.value.toLowerCase(), properties && childText(properties, "Name"),
+        type?.signature, !information && properties && childText(properties, "UseInTotals")];
+    });
+    return [JSON.stringify(modes), JSON.stringify(fields ?? [])];
+  };
+  const [original, main, incoming, merged] = [base, left, right, result].map(structure);
+  if (sameOrder(original, main) || sameOrder(original, incoming) ||
+      sameOrder(merged, main) || sameOrder(merged, incoming)) return;
+  if (information) {
+    return "Обе стороны изменили структуру ключа записи. Проверьте сочетание измерений, периодичности и режима записи.";
+  }
+  if ((main[0] !== original[0] && incoming[1] !== original[1]) ||
+      (incoming[0] !== original[0] && main[1] !== original[1])) {
+    return "Изменение вида регистра пересекается с правками измерений или ресурсов. Проверьте их совместное действие.";
+  }
+  return undefined;
+}
+
 function validateMetadata(root: Element): string[] {
   if (root.tag.uri === rightsNamespace) return validateRights(root);
   if (root.tag.uri === compositionNamespace) return validateDataComposition(root);
   if (root.tag.uri !== metadataNamespace) return validateExternal(root);
   const problems: string[] = [];
   const object = root.children[0];
-  if (object.tag.local === "Catalog" || object.tag.local === "Document") {
+  if (objectMetadataKinds.has(object.tag.local)) {
     const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
     if (!uuidPattern.test(object.tag.attributes.uuid?.value ?? "")) problems.push("У объекта отсутствует корректный UUID.");
     const visitMembers = (owner: Element, ownerPath: string): void => {
@@ -928,8 +968,8 @@ function validateMetadata(root: Element): string[] {
           if (!memberName) problems.push(`Отсутствует имя (${location}).`);
         }
         if (memberName) {
-          // Attributes and tabular sections share the object's property namespace.
-          const scope = kind === "TabularSection" ? "Attribute" : kind;
+          // Record fields share a property namespace across kinds.
+          const scope = objectFieldKinds.has(kind) ? "Attribute" : kind;
           const key = `${scope}:${memberName.toLowerCase()}`;
           if (names.has(key)) problems.push(`Дублируется имя ${memberName} (${ownerPath}).`);
           names.add(key);
@@ -1058,7 +1098,13 @@ function planXml(
         new Set(candidates.map((source) => source.children[0].tag.attributes.uuid?.value.toLowerCase()).filter(Boolean)).size > 1) {
       problems.push("Версии содержат разные UUID объекта. Проверьте соответствие объектов.");
     }
-    if (result) problems.push(...(metadata ? validateMetadata(result) : validate(result, candidates)));
+    if (result) {
+      problems.push(...(metadata ? validateMetadata(result) : validate(result, candidates)));
+      if ((metadata === "InformationRegister" || metadata === "AccumulationRegister") && base && left && right) {
+        const problem = registerPolicyProblem(metadata, base, left, right, result);
+        if (problem) problems.push(problem);
+      }
+    }
     else problems.push(metadata ? "Результат удаляет XML метаданных." : "Результат удаляет файл формы.");
     return { xml, changes: merge.changes, problems: [...new Set([...merge.problems, ...problems])] };
   } catch {

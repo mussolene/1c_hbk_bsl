@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import * as vscode from "vscode";
 import { ConfigurationFiles, ConfigurationNode, loadConfigurationTree, ModuleKind } from "./configurationTreeModel";
 import { changeMetadataMergeDriver, compositionTemplates, mergeMetadataBranch, openMetadataComparison, protectMetadataMerges } from "./managedFormComparison";
-import { comparisonKind } from "./managedFormMerge";
+import { comparisonKind, objectMetadataKinds } from "./managedFormMerge";
 import { openOrdinaryFormModule, registerOrdinaryFormModuleEditor } from "./ordinaryFormModuleEditor";
 
 import { CONFIGURATION_TREE_COMMANDS as commands } from "./extensionContract";
@@ -188,7 +188,7 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
       if (node.kind === "object" || node.kind === "configuration" || node.kind === "extension") {
         const isForm = node.metadataKind === "Form" || node.metadataKind === "CommonForm";
         const mergeable = node.file === "Configuration.xml" || node.metadataKind === "Subsystem" ||
-          node.metadataKind === "Catalog" || node.metadataKind === "Document";
+          (node.metadataKind !== undefined && objectMetadataKinds.has(node.metadataKind));
         if (mergeable) {
           item.contextValue = node.moduleFile ? "onecMergeableMetadataWithModules" : "onecMergeableMetadataXml";
         } else {

@@ -208,11 +208,71 @@ const metadata = (kind: MetadataMergeKind, children: string, properties = "<Name
   + `<${kind} uuid="${uuid}"><Properties>${properties}</Properties><ChildObjects>${children}</ChildObjects></${kind}>`
   + '</MetaDataObject>';
 
-const objectMember = (kind: "Attribute" | "TabularSection", id: number, name: string, properties = "", children = ""): string =>
+const objectMember = (kind: "Attribute" | "TabularSection" | "EnumValue" | "Dimension" | "Resource",
+  id: number, name: string, properties = "", children = ""): string =>
   `<${kind} uuid="00000000-0000-0000-0000-${String(id).padStart(12, "0")}">`
   + `<Properties><Name>${name}</Name>${properties}</Properties>`
   + (kind === "TabularSection" ? `<ChildObjects>${children}</ChildObjects>` : "")
   + `</${kind}>`;
+
+test("information registers merge independent changes and hold a new combined record key", () => {
+  const dimension = objectMember("Dimension", 1, "Товар", "<Comment>Описание</Comment><Type>Ref</Type>");
+  const resource = objectMember("Resource", 2, "Цена");
+  const base = metadata("InformationRegister", dimension + resource,
+    "<Name>Тест</Name><InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><WriteMode>Independent</WriteMode>");
+  const renamed = base.replace("Товар", "Номенклатура");
+  const comment = base.replace("Описание", "Новое описание");
+  const changedPeriod = base.replace("Nonperiodical", "Day");
+  const changedMode = base.replace("Independent", "RecorderSubordinate");
+  const independent = planMetadataXml("InformationRegister", base, renamed, comment);
+  assert.deepEqual(independent.problems, []);
+  assert.equal(independent.xml, renamed.replace("Описание", "Новое описание"));
+
+  const leftDimension = base.replace(dimension, dimension + objectMember("Dimension", 3, "Склад"));
+  const rightDimension = base.replace(dimension, dimension + objectMember("Dimension", 4, "Организация"));
+  for (const [left, right] of [[leftDimension, rightDimension], [changedPeriod, rightDimension], [changedPeriod, changedMode]]) {
+    for (const mode of ["merge-main", "merge-incoming"] as const) {
+      assert.match(planMetadataXml("InformationRegister", base, left, right, mode).problems.join(), /структуру ключа записи/);
+    }
+    assert.deepEqual(planMetadataXml("InformationRegister", base, left, right, "take-incoming").problems, []);
+  }
+  const withSameChange = planMetadataXml("InformationRegister", base, leftDimension,
+    leftDimension.replace("Описание", "Другой комментарий"));
+  assert.deepEqual(withSameChange.problems, []);
+  const duplicate = base.replace(resource, objectMember("Resource", 2, "товар"));
+  assert.match(planMetadataXml("InformationRegister", base, duplicate, base).problems.join(), /Дублируется имя товар/);
+});
+
+test("accumulation register keeps independent fields but holds register-type and structure changes", () => {
+  const dim = objectMember("Dimension", 1, "Склад", "<UseInTotals>true</UseInTotals>");
+  const resource = objectMember("Resource", 2, "Количество", "<Type>Number</Type>");
+  const base = metadata("AccumulationRegister", dim + resource, "<Name>Тест</Name><RegisterType>Balance</RegisterType>");
+  const changedType = base.replace(">Balance<", ">Turnovers<");
+  const changedResource = base.replace(">Number<", ">Decimal<");
+  const changedTotals = base.replace(">true<", ">false<");
+  assert.deepEqual(planMetadataXml("AccumulationRegister", base, changedResource, changedTotals).problems, []);
+  for (const version of [changedResource, changedTotals]) {
+    assert.match(planMetadataXml("AccumulationRegister", base, changedType, version).problems.join(), /Изменение вида регистра/);
+  }
+  assert.deepEqual(planMetadataXml("AccumulationRegister", base, changedType, base.replace("Тест", "ИноеИмя")).problems, []);
+});
+
+test("enum values merge by UUID and hold duplicates and incompatible order", () => {
+  const a = objectMember("EnumValue", 1, "Первое", "<Comment>Описание</Comment>");
+  const b = objectMember("EnumValue", 2, "Второе");
+  const c = objectMember("EnumValue", 3, "Третье");
+  const base = metadata("Enum", a + b + c);
+  const renamed = base.replace("Первое", "Новое");
+  const edited = base.replace("Описание", "Комментарий");
+  const plan = planMetadataXml("Enum", base, renamed, edited);
+  assert.deepEqual(plan.problems, []);
+  assert.equal(plan.xml, renamed.replace("Описание", "Комментарий"));
+  const added = metadata("Enum", a + b + c + objectMember("EnumValue", 4, "новое"));
+  assert.match(planMetadataXml("Enum", base, renamed, added).problems.join(), /Дублируется имя новое/);
+  const reordered = planMetadataXml("Enum", base, metadata("Enum", b + a + c), metadata("Enum", a + c + b));
+  assert.ok(reordered.changes.some(({ origin, path, resolution }) =>
+    origin === "conflict" && path.at(-1) === "Порядок элементов" && resolution === undefined));
+});
 
 test("catalog and document merge renamed attributes, tabular sections and columns by UUID", () => {
   for (const kind of ["Catalog", "Document"] as const) {

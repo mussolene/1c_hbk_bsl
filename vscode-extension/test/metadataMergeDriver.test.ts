@@ -80,7 +80,7 @@ test("ordinary git merge writes a clean schema and preserves its stages when bot
   }
 });
 
-test("the configured Git driver merges catalog and document XML and holds duplicate names for HBK", () => {
+test("the configured Git driver merges object descriptors and holds duplicate names for HBK", () => {
   const root = mkdtempSync(path.join(tmpdir(), "hbk-object-merge-"));
   const git = (...args: string[]) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
   const pass = (...args: string[]): string => {
@@ -91,14 +91,17 @@ test("the configured Git driver merges catalog and document XML and holds duplic
   const driver = path.resolve(__dirname, "../src/metadataMergeDriver.js");
   const command = [process.execPath, driver].map((arg) => "'" + arg.split(path.sep).join("/").replace(/'/g, "'\\''") + "'").join(" ");
   const projects = [
-    { prefix: "Configuration", directory: "Catalogs", name: "Form", kind: "Catalog" },
-    { prefix: "Extension", directory: "Documents", name: "Configuration", kind: "Document" },
+    { prefix: "Configuration", directory: "Catalogs", name: "Form", kind: "Catalog", member: "Attribute" },
+    { prefix: "Extension", directory: "Documents", name: "Configuration", kind: "Document", member: "Attribute" },
+    { prefix: "Configuration", directory: "InformationRegisters", name: "Prices", kind: "InformationRegister", member: "Dimension" },
+    { prefix: "Configuration", directory: "AccumulationRegisters", name: "Stock", kind: "AccumulationRegister", member: "Resource" },
+    { prefix: "Extension", directory: "Enums", name: "State", kind: "Enum", member: "EnumValue" },
   ] as const;
-  const descriptor = (kind: "Catalog" | "Document", memberName: string, comment = "Base"): string =>
+  const descriptor = ({ kind, member }: typeof projects[number], memberName: string, comment = "Base"): string =>
     `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><${kind} uuid="11111111-1111-1111-1111-111111111111">`
     + '<Properties><Name>Object</Name></Properties><ChildObjects>'
-    + '<Attribute uuid="22222222-2222-2222-2222-222222222222">'
-    + `<Properties><Name>${memberName}</Name><Comment>${comment}</Comment></Properties></Attribute>`
+    + `<${member} uuid="22222222-2222-2222-2222-222222222222">`
+    + `<Properties><Name>${memberName}</Name><Comment>${comment}</Comment></Properties></${member}>`
     + `</ChildObjects></${kind}></MetaDataObject>\n`;
   try {
     pass("init", "-qb", "main");
@@ -107,29 +110,32 @@ test("the configured Git driver merges catalog and document XML and holds duplic
     pass("config", "merge.onec-hbk-xml.driver", command + " %O %A %B %P");
     const rules = new Map(projects.map(({ prefix }) => [`/${prefix}`, metadataMergePatterns(`/${prefix}`)]));
     writeFileSync(path.join(root, ".git/info/attributes"), metadataMergeAttributes("", rules));
-    for (const { prefix, directory, name, kind } of projects) {
+    for (const project of projects) {
+      const { prefix, directory, name, kind } = project;
       mkdirSync(path.join(root, prefix, directory), { recursive: true });
       writeFileSync(path.join(root, prefix, "Configuration.xml"), "<marker/>");
       const file = `${prefix}/${directory}/${name}.xml`;
       assert.equal(comparisonKind(path.join(root, file)), kind);
       assert.match(pass("check-attr", "merge", "--", file), /merge: onec-hbk-xml$/);
       assert.match(pass("check-attr", "merge", "--", `${prefix}/${directory}/${name}/Forms/Editor.xml`), /merge: unspecified$/);
-      writeFileSync(path.join(root, file), descriptor(kind, "OldName"));
+      writeFileSync(path.join(root, file), descriptor(project, "OldName"));
     }
     pass("add", ".");
     pass("commit", "-qm", "base");
     const base = pass("rev-parse", "HEAD");
     for (const [branch, memberName, comment] of [["main", "NewName", "Base"], ["incoming", "OldName", "Changed"]]) {
       if (branch === "incoming") pass("switch", "-qc", branch, base);
-      for (const { prefix, directory, name, kind } of projects) {
-        writeFileSync(path.join(root, prefix, directory, name + ".xml"), descriptor(kind, memberName, comment));
+      for (const project of projects) {
+        const { prefix, directory, name } = project;
+        writeFileSync(path.join(root, prefix, directory, name + ".xml"), descriptor(project, memberName, comment));
       }
       pass("commit", "-qam", branch);
     }
     pass("switch", "-q", "main");
     pass("merge", "--no-edit", "incoming");
-    for (const { prefix, directory, name, kind } of projects) {
-      assert.equal(readFileSync(path.join(root, prefix, directory, name + ".xml"), "utf8"), descriptor(kind, "NewName", "Changed"));
+    for (const project of projects) {
+      const { prefix, directory, name } = project;
+      assert.equal(readFileSync(path.join(root, prefix, directory, name + ".xml"), "utf8"), descriptor(project, "NewName", "Changed"));
     }
     const merged = pass("rev-parse", "HEAD");
     for (const [branch, uuid, memberName] of [
@@ -137,9 +143,10 @@ test("the configured Git driver merges catalog and document XML and holds duplic
       ["duplicate", "44444444-4444-4444-4444-444444444444", "duplicate"],
     ]) {
       if (branch === "duplicate") pass("switch", "-qc", branch, merged);
-      for (const { prefix, directory, name, kind } of projects) {
-        const addition = `<Attribute uuid="${uuid}"><Properties><Name>${memberName}</Name></Properties></Attribute>`;
-        writeFileSync(path.join(root, prefix, directory, name + ".xml"), descriptor(kind, "NewName", "Changed")
+      for (const project of projects) {
+        const { prefix, directory, name, member } = project;
+        const addition = `<${member} uuid="${uuid}"><Properties><Name>${memberName}</Name></Properties></${member}>`;
+        writeFileSync(path.join(root, prefix, directory, name + ".xml"), descriptor(project, "NewName", "Changed")
           .replace("</ChildObjects>", addition + "</ChildObjects>"));
       }
       pass("commit", "-qam", branch);

@@ -43,7 +43,8 @@
   const subject = view.isForm ? "формы" : view.kind === "Rights" ? "прав роли"
     : view.kind === "CommandInterface" ? "командного интерфейса"
     : view.kind === "DataCompositionSchema" ? "схемы компоновки данных"
-    : view.kind === "Catalog" ? "справочника" : view.kind === "Document" ? "документа" : "метаданных";
+    : ({ Catalog: "справочника", Document: "документа", Enum: "перечисления",
+      InformationRegister: "регистра сведений", AccumulationRegister: "регистра накопления" })[view.kind] ?? "метаданных";
   header.append(element("h1", "", view.conflict ? `Объединение ${subject}` : `Изменения ${subject}`));
   const status = element("p", "status");
   status.setAttribute("role", "status");
@@ -117,7 +118,8 @@
   host.append(header, layout);
 
   function visiblePath(change) {
-    const descriptor = ["Configuration", "Subsystem", "Catalog", "Document"].includes(view.kind);
+    const descriptor = ["Configuration", "Subsystem", "Catalog", "Document", "Enum",
+      "InformationRegister", "AccumulationRegister"].includes(view.kind);
     const path = change.path.slice(descriptor ? 2 : 1);
     if (!path.length) return [sections[0]];
     if (!sections.includes(path[0])) {
