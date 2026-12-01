@@ -19,6 +19,7 @@
     HomePageWorkArea: ["Макет начальной страницы", "Левая колонка", "Правая колонка"],
     PredefinedData: ["Элементы"], ExchangePlanContent: ["Состав"],
     AdditionalIndexes: ["Индексы"], JobSchedule: ["Расписание"],
+    DataCompositionSchema: ["Свойства", "Параметры", "Варианты настроек", "Наборы данных"],
   };
   const sections = view.isForm ? ["Свойства формы", "Реквизиты", "Элементы", "Команды", "События", "Параметры"]
     : view.kind === "Rights" ? ["Общие настройки", "Объекты", "Шаблоны ограничений"]
@@ -40,7 +41,8 @@
 
   const header = element("header", "review-header");
   const subject = view.isForm ? "формы" : view.kind === "Rights" ? "прав роли"
-    : view.kind === "CommandInterface" ? "командного интерфейса" : "метаданных";
+    : view.kind === "CommandInterface" ? "командного интерфейса"
+    : view.kind === "DataCompositionSchema" ? "схемы компоновки данных" : "метаданных";
   header.append(element("h1", "", view.conflict ? `Объединение ${subject}` : `Изменения ${subject}`));
   const status = element("p", "status");
   status.setAttribute("role", "status");

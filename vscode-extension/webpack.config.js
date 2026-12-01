@@ -6,10 +6,10 @@ const path = require("path");
 module.exports = {
   target: "node",
   mode: process.env.NODE_ENV === "production" ? "production" : "development",
-  entry: "./src/extension.ts",
+  entry: { extension: "./src/extension.ts", "xml-merge-driver": "./src/metadataMergeDriver.ts" },
   output: {
     path: path.resolve(__dirname, "out"),
-    filename: "extension.js",
+    filename: "[name].js",
     libraryTarget: "commonjs2",
     devtoolModuleFilenameTemplate: "../[resource-path]",
   },

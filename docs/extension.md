@@ -59,13 +59,9 @@ Form.xml** записывает проверенный результат. От�
 в Git делается отдельно. Для перехода в стандартный редактор используйте
 кнопку **Merge Editor VS Code**.
 
-В доверенном репозитории HBK при обнаружении выгрузки добавляет локальное
-правило `-merge` в `info/attributes` Git для выгруженных `Ext/Form.xml`.
-Если обе стороны по-разному изменили один файл формы, Git оставляет его
-в списке конфликтов даже при непересекающихся правках строк. Это защищает
-от появления дублирующихся ID при текстовом слиянии. Правило действует
-при работе с Git из терминала в этом клоне. Для другого клона его
-настраивает расширение после открытия той выгрузки.
+После открытия доверенной выгрузки Git использует локальный драйвер HBK
+для `Ext/Form.xml`. Он проверяет структуру и ID перед записью результата.
+Неоднозначные изменения остаются в списке конфликтов Git.
 
 ### Сравнение и объединение XML конфигурации и подсистем
 
@@ -75,12 +71,10 @@ HBK сопоставляет дочерние объекты по типу и и
 ссылке на объект. Кнопка **Merge Editor VS Code** открывает тот же конфликт
 в стандартном редакторе.
 
-Откройте доверенную выгрузку в HBK перед первым `git merge` из терминала.
-HBK добавляет локальные правила `-merge` для `Configuration.xml` и XML
-подсистем, включая вложенные. Если обе стороны по-разному изменили один
-файл, откройте его из списка Git-конфликтов командой **Сравнить XML
-метаданных 1С**. После применения результата отметьте конфликт разрешённым
-в Git.
+Локальный драйвер Git также обрабатывает `Configuration.xml` и XML
+подсистем, включая вложенные. Конфликт можно открыть в HBK командой
+**Сравнить XML метаданных 1С**. После ручного применения результата
+отметьте конфликт разрешённым в Git.
 
 ### Командный интерфейс и другие XML метаданных
 
@@ -103,8 +97,8 @@ HBK добавляет локальные правила `-merge` для `Config
 
 Для общего структурного слияния объектов метаданных требуется проверка
 переименований и ссылок между файлами. `ClientApplicationInterface.xml`
-содержит дерево панелей, а `Template.xml` может содержать схему компоновки
-с запросами или табличный документ с позиционными ссылками.
+содержит дерево панелей, а табличные `Template.xml` используют
+позиционные ссылки.
 `Flowchart.xml` описывает схему бизнес-процесса и связан с файлами её
 элементов, а `Help.xml` перечисляет отдельные HTML-страницы. Эти форматы
 пока открываются обычными средствами VS Code. Платформа формирует
@@ -121,9 +115,27 @@ HBK группирует изменения по объекту и операц�
 стороны. Результат можно проверить в **Merge Editor VS Code** или явно
 взять одну версию целиком.
 
-Локальная защита `-merge` действует для файлов прав после открытия доверенной
-выгрузки. Она сохраняет обе версии, если обе стороны по-разному изменили
-один файл, в том числе при `git merge` из терминала.
+Локальный драйвер Git оставляет неоднозначные правки прав в состоянии
+конфликта со всеми версиями.
+
+### Схемы компоновки данных
+
+Откройте `Templates/<Имя>/Ext/Template.xml` с корнем
+`DataCompositionSchema` командой **Сравнить XML метаданных 1С**. HBK
+сопоставляет параметры и варианты настроек по имени. Независимые правки
+сохраняются. Если обе ветки по-разному изменили один запрос, изменение
+видно в ветке его набора данных, а запись требует разрешения конфликта.
+
+### Драйвер слияния Git
+
+Откройте доверенную выгрузку в VS Code один раз для настройки клона.
+HBK регистрирует `onec-hbk-xml` в локальной конфигурации Git и привязывает
+его к поддерживаемым файлам через `info/attributes`. Табличные
+`Template.xml` сохраняют свои правила Git. При обычном `git merge` драйвер
+записывает однозначный результат сам. При конфликте или ошибке структуры
+Git сохраняет версии для сравнения в HBK или **Merge Editor VS Code**.
+Драйвер запускается и при закрытом окне VS Code. Ему нужны установленные
+VS Code и HBK.
 
 ## Рекомендуемые настройки
 
@@ -264,12 +276,9 @@ from both sides and uses the selected priority for conflicting edits.
 resolved separately in Git. **Merge Editor VS Code** opens the standard
 merge editor.
 
-When HBK detects a Designer export in a trusted Git repository, it adds the
-local `-merge` rule in Git's `info/attributes` for exported `Ext/Form.xml`
-files. If both sides edit the same form differently, Git lists it as a
-conflict even when the line edits are separate. This prevents text merges
-from introducing duplicate IDs. The rule also applies to terminal Git in
-that clone. HBK configures each clone when you open its export.
+When HBK detects a Designer export in a trusted repository, it registers a
+local Git driver for `Ext/Form.xml`. The driver checks structure and IDs
+and leaves ambiguous changes as Git conflicts.
 
 ### Comparing and merging configuration and subsystem XML
 
@@ -278,11 +287,9 @@ HBK matches child entries by type and name and subsystem membership by
 metadata reference. **Merge Editor VS Code** opens the same Git conflict
 in the standard editor.
 
-Open the trusted export in HBK before the first terminal `git merge` to
-set up local `-merge` rules for the configuration and its subsystems. If both
-sides change the same file differently, open it from Git's conflicts list
-with the HBK command. Mark the conflict resolved in Git after applying the
-result.
+The local driver covers configuration and subsystem XML. Open unresolved
+files from Git's conflicts list with the HBK command. Mark a conflict
+resolved in Git after applying its resolution manually.
 
 ### Command interface and other metadata XML
 
@@ -306,8 +313,19 @@ edits require review. The same applies to global role settings changed in
 parallel with permissions. Use **Merge Editor VS Code** or explicitly take
 one complete version.
 
-After opening the trusted export, the local `-merge` protection also applies
-to role-rights files during terminal `git merge`.
+The local driver leaves ambiguous permission changes as Git conflicts.
+
+### Data composition schemas and the Git driver
+
+For `Template.xml` with a `DataCompositionSchema` root, HBK matches
+parameters and settings variants by name. Divergent edits to the same
+query require review under its data set.
+
+Open each trusted export once to register the local `onec-hbk-xml` driver
+and its `info/attributes` rules. Spreadsheet templates keep their existing
+Git rules. A regular `git merge` applies unambiguous results. Conflicts can
+be reopened in HBK or the standard merge editor. The driver can run with
+VS Code closed while VS Code and HBK remain installed.
 
 ## Recommended settings
 

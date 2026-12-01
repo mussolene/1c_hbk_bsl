@@ -1,7 +1,8 @@
 import { readdirSync } from "node:fs";
 import * as vscode from "vscode";
 import { ConfigurationFiles, ConfigurationNode, loadConfigurationTree, ModuleKind } from "./configurationTreeModel";
-import { comparisonKind, openMetadataComparison, protectMetadataMerges } from "./managedFormComparison";
+import { compositionTemplates, openMetadataComparison, protectMetadataMerges } from "./managedFormComparison";
+import { comparisonKind } from "./managedFormMerge";
 import { openOrdinaryFormModule, registerOrdinaryFormModuleEditor } from "./ordinaryFormModuleEditor";
 
 import { CONFIGURATION_TREE_COMMANDS as commands } from "./extensionContract";
@@ -61,6 +62,7 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
   private readonly change = new vscode.EventEmitter<void>();
   private watchers: vscode.Disposable[] = [];
   private roots?: Promise<TreeElement[]>;
+  private mergeSetup = Promise.resolve();
   private knownRoots: TreeElement[] = [];
   private pendingRefresh?: ReturnType<typeof setTimeout>;
   private rootsChanged = false;
@@ -68,8 +70,8 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
 
   private readonly designerIcons = new Map<string, vscode.Uri>();
 
-  constructor(extensionUri: vscode.Uri, private readonly logError: (message: string) => void) {
-    const directory = vscode.Uri.joinPath(extensionUri, "media", "configuration-tree");
+  constructor(private readonly extensionUri: vscode.Uri, private readonly logError: (message: string) => void) {
+    const directory = vscode.Uri.joinPath(this.extensionUri, "media", "configuration-tree");
     for (const entry of readdirSync(directory.fsPath, { withFileTypes: true })) {
       if (entry.isFile() && entry.name.endsWith(".png")) {
         this.designerIcons.set(entry.name.slice(0, -4), vscode.Uri.joinPath(directory, entry.name));
@@ -129,7 +131,12 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
 
     this.knownRoots = found;
     if (vscode.workspace.isTrusted) {
-      await protectMetadataMerges(found.map(({ root }) => root), this.logError);
+      this.mergeSetup = this.mergeSetup.then(async () => {
+        if (this.roots !== roots) return;
+        await protectMetadataMerges(found.map(({ root }) => root),
+          vscode.Uri.joinPath(this.extensionUri, "out", "xml-merge-driver.js").fsPath, this.logError);
+      }).catch((error) => this.logError(String(error)));
+      await this.mergeSetup;
     }
     if (this.roots !== roots) return;
     await vscode.commands.executeCommand("setContext", configurationsContext, found.length > 0);
@@ -234,6 +241,7 @@ export function registerConfigurationTree(context: vscode.ExtensionContext, logE
   const provider = new ConfigurationTreeProvider(context.extensionUri, logError);
   const view = vscode.window.createTreeView(viewId, { treeDataProvider: provider });
   const markers = vscode.workspace.createFileSystemWatcher(configurationMarker);
+  const templates = vscode.workspace.createFileSystemWatcher(compositionTemplates);
   const refresh = (): Promise<void> => provider.refresh().catch((error) => logError(String(error)));
   const onMarkerChange = (): void => provider.scheduleRefresh(true);
   const compare = (source?: vscode.Uri | TreeElement | { resourceUri: vscode.Uri }): Promise<void> => {
@@ -274,6 +282,10 @@ export function registerConfigurationTree(context: vscode.ExtensionContext, logE
     markers.onDidCreate(onMarkerChange),
     markers.onDidChange(onMarkerChange),
     markers.onDidDelete(onMarkerChange),
+    templates,
+    templates.onDidCreate(onMarkerChange),
+    templates.onDidChange(onMarkerChange),
+    templates.onDidDelete(onMarkerChange),
     vscode.workspace.onDidChangeWorkspaceFolders(onMarkerChange),
     vscode.workspace.onDidGrantWorkspaceTrust(onMarkerChange),
     view.onDidChangeVisibility(({ visible }) => provider.setVisible(visible)),

@@ -2,11 +2,14 @@ import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import * as path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
-import { externalMetadataFiles, planManagedForm, planMetadataXml, type FormMergeMode, type FormMergePlan, type MetadataMergeKind } from "./managedFormMerge";
+import { comparisonKind, externalMetadataFiles, isDataCompositionSchema, planManagedForm, planMetadataXml, type FormMergeMode, type FormMergePlan } from "./managedFormMerge";
 
 const run = promisify(execFile);
+const driverName = "onec-hbk-xml";
+export const compositionTemplates = "**/Templates/*/Ext/Template.xml";
 const mergeModes: Record<FormMergeMode, string> = {
   "merge-main": "Объединить с приоритетом основной",
   "merge-incoming": "Объединить с приоритетом входящей",
@@ -21,34 +24,65 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return stdout;
 }
 
+async function compositionTemplate(file: string): Promise<boolean> {
+  const handle = await open(file, "r");
+  try {
+    const header = Buffer.alloc(4096);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    const matches = isDataCompositionSchema(new StringDecoder("utf8").write(header.subarray(0, bytesRead)));
+    if (matches !== undefined || bytesRead < header.length) return matches ?? false;
+    return isDataCompositionSchema(await handle.readFile("utf8")) ?? false;
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function protectMetadataMerges(
-  roots: readonly vscode.Uri[], logError: (message: string) => void,
+  roots: readonly vscode.Uri[], driverPath: string, logError: (message: string) => void,
 ): Promise<void> {
-  const repositories = new Map<string, Set<string>>();
-  for (const root of new Set(roots.filter(({ scheme }) => scheme === "file").map(({ fsPath }) => fsPath))) {
+  if (!roots.length) return;
+  if (!existsSync(driverPath)) {
+    logError("В составе HBK отсутствует драйвер слияния XML для Git.");
+    return;
+  }
+  const repositories = new Map<string, { top: string; blocks: Map<string, string[]> }>();
+  const escapeGlob = (name: string): string => name.split(path.sep).join("/").replace(/[\\*?[\]]/g, "\\$&");
+  for (const root of roots.filter(({ scheme }) => scheme === "file")) {
     try {
-      const [top, attributes] = (await git(root, "rev-parse", "--path-format=absolute", "--show-toplevel",
+      const [top, attributes] = (await git(root.fsPath, "rev-parse", "--path-format=absolute", "--show-toplevel",
         "--git-path", "info/attributes")).trimEnd().split(/\r?\n/);
       if (!top || !attributes || !path.isAbsolute(attributes)) continue;
-      const relative = path.relative(realpathSync(top), realpathSync(root));
+      const relative = path.relative(realpathSync(top), realpathSync(root.fsPath));
       if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep)) continue;
-      const escaped = relative.split(path.sep).join("/").replace(/[\\*?[\]]/g, "\\$&");
-      const rules = repositories.get(attributes) ?? new Set<string>();
-      const prefix = escaped ? `/${escaped}` : "";
-      for (const pattern of [escaped ? `${prefix}/**/Ext/Form.xml` : "**/Ext/Form.xml",
+      const current = repositories.get(attributes) ?? { top, blocks: new Map<string, string[]>() };
+      const prefix = relative ? `/${escapeGlob(relative)}` : "";
+      const patterns = [relative ? `${prefix}/**/Ext/Form.xml` : "**/Ext/Form.xml",
         `${prefix}/Configuration.xml`, `${prefix}/Subsystems/*.xml`, `${prefix}/Subsystems/**/Subsystems/*.xml`,
         `${prefix}/Roles/*/Ext/Rights.xml`, ...Object.keys(externalMetadataFiles).map((file) =>
           file === "Content.xml" ? `${prefix}/ExchangePlans/*/Ext/${file}`
             : file === "Schedule.xml" ? `${prefix}/ScheduledJobs/*/Ext/${file}`
-            : `${prefix}/**/Ext/${file}`)]) {
-        rules.add(`${JSON.stringify(pattern)} -merge`);
+            : `${prefix}/**/Ext/${file}`)];
+      const templates = await vscode.workspace.findFiles(new vscode.RelativePattern(root, compositionTemplates), null);
+      for (let index = 0; index < templates.length; index += 24) {
+        const batch = await Promise.all(templates.slice(index, index + 24).map(async (uri) => {
+          const matches = await compositionTemplate(uri.fsPath).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return false;
+            throw error;
+          });
+          return matches ? path.join(relative, path.relative(root.fsPath, uri.fsPath)) : null;
+        }));
+        patterns.push(...batch.filter((file): file is string => !!file).map((file) => `/${escapeGlob(file)}`));
       }
-      repositories.set(attributes, rules);
+      current.blocks.set(`# 1C HBK BSL merge driver ${JSON.stringify(prefix)}`, patterns.sort().map((pattern) =>
+        `${JSON.stringify(pattern)} merge=${driverName}`));
+      repositories.set(attributes, current);
     } catch (error) {
       if ((error as { code?: unknown }).code !== 128) logError(String(error));
     }
   }
-  for (const [attributes, rules] of repositories) {
+  const quote = (arg: string): string => "'" + arg.split(path.sep).join("/").replace(/'/g, "'\\''").replace(/%/g, "%%") + "'";
+  const command = `ELECTRON_RUN_AS_NODE=1 ${quote(process.execPath)} ${quote(driverPath)} %O %A %B %P`;
+  for (const [attributes, { top, blocks }] of repositories) {
     const lock = attributes + ".lock";
     try {
       await mkdir(path.dirname(attributes), { recursive: true });
@@ -61,16 +95,34 @@ export async function protectMetadataMerges(
             throw error;
           });
           if (existing && !existing.isFile()) throw new Error("info/attributes должен быть обычным файлом.");
-          const bytes = existing ? await readFile(attributes) : Buffer.alloc(0);
-          const current = bytes.toString("utf8");
-          const lines = new Set(current.split(/\r?\n/));
-          const missing = [...rules].filter((rule) => !lines.has(rule));
-          if (!missing.length) continue;
-          const newline = current.includes("\r\n") ? "\r\n" : "\n";
-          const separator = current && !current.endsWith("\n") ? newline : "";
+          const original = existing ? await readFile(attributes, "utf8") : "";
+          const newline = original.includes("\r\n") ? "\r\n" : "\n";
+          let current = original;
+          for (const [marker, rules] of blocks) {
+            const begin = marker + newline;
+            const end = marker + " end";
+            const block = [marker, ...rules, end, ""].join(newline);
+            const position = current.indexOf(newline + begin);
+            const start = current.startsWith(begin) ? 0 : position < 0 ? -1 : position + newline.length;
+            if (start < 0) {
+              current += (current && !current.endsWith("\n") ? newline : "") + block;
+              continue;
+            }
+            const finish = current.indexOf(newline + end, start + begin.length - newline.length);
+            if (finish < 0) throw new Error("Блок настроек Git для HBK повреждён.");
+            const after = finish + newline.length + end.length;
+            current = current.slice(0, start) + block + current.slice(after).replace(/^\r?\n/, "");
+          }
+          for (const [key, value] of [[`merge.${driverName}.driver`, command], [`merge.${driverName}.recursive`, "binary"]]) {
+            const configured = await git(top, "config", "--local", "--get-all", key).catch((error: { code?: unknown }) => {
+              if (error.code === 1) return "";
+              throw error;
+            });
+            if (configured !== value + "\n") await git(top, "config", "--local", "--replace-all", key, value);
+          }
+          if (current === original) continue;
           if (existing) await handle.chmod(existing.mode & 0o777);
-          await handle.writeFile(Buffer.concat([bytes, Buffer.from(separator +
-            ["# 1C HBK BSL metadata merging", ...missing, ""].join(newline))]));
+          await handle.writeFile(current, "utf8");
         } finally {
           await handle.close();
         }
@@ -141,31 +193,6 @@ async function versions(uri: vscode.Uri): Promise<FormVersions> {
   return { left, right, working: right };
 }
 
-export function comparisonKind(filename: string): "Form" | MetadataMergeKind | undefined {
-  const basename = path.basename(filename);
-  const ext = path.dirname(filename);
-  if (basename === "Form.xml") return "Form";
-  if (basename === "Configuration.xml") return "Configuration";
-  if (basename === "Rights.xml") {
-    if (path.basename(ext) === "Ext" && path.basename(path.dirname(path.dirname(ext))) === "Roles") return "Rights";
-    return undefined;
-  }
-  if (path.basename(ext) === "Ext" && Object.hasOwn(externalMetadataFiles, basename)) {
-    const category = path.basename(path.dirname(path.dirname(ext)));
-    if (basename === "Content.xml" && category !== "ExchangePlans" ||
-        basename === "Schedule.xml" && category !== "ScheduledJobs") return undefined;
-    return externalMetadataFiles[basename as keyof typeof externalMetadataFiles];
-  }
-  if (path.extname(filename) !== ".xml") return;
-  let directory = path.dirname(filename);
-  while (path.basename(directory) === "Subsystems") {
-    const parent = path.dirname(directory);
-    if (existsSync(path.join(parent, "Configuration.xml"))) return "Subsystem";
-    directory = path.dirname(parent);
-  }
-  return undefined;
-}
-
 export async function openMetadataComparison(
   context: vscode.ExtensionContext,
   uri: vscode.Uri | undefined,
@@ -186,6 +213,10 @@ export async function openMetadataComparison(
     const files = await versions(uri);
     const conflict = files.base !== undefined;
     const base = conflict ? files.base! : files.left;
+    if (kind === "DataCompositionSchema" && ![base, files.left, files.right].some((xml) => xml && isDataCompositionSchema(xml))) {
+      void vscode.window.showInformationMessage("Выбранный макет не содержит схему компоновки данных.");
+      return;
+    }
     let mode: FormMergeMode = "merge-main";
     const calculate = (mode: FormMergeMode): FormMergePlan => {
       try {
@@ -204,7 +235,8 @@ export async function openMetadataComparison(
     const owner = path.basename(path.dirname(uri.fsPath)) === "Ext"
       ? path.basename(path.dirname(path.dirname(uri.fsPath))) : filename;
     const title = isForm ? "Форма 1С" : kind === "Rights" ? "Права роли"
-      : kind === "CommandInterface" ? "Командный интерфейс" : "Метаданные 1С";
+      : kind === "CommandInterface" ? "Командный интерфейс"
+      : kind === "DataCompositionSchema" ? "Схема компоновки данных" : "Метаданные 1С";
     const panel = vscode.window.createWebviewPanel(
       "onecHbkBsl.managedFormComparison", `${title} · ${owner}`, vscode.ViewColumn.Active,
       { enableScripts: true, localResourceRoots: [assets] },

@@ -14,6 +14,7 @@
   "include": [
     "src/binaryResolution.ts",
     "src/extensionContract.ts",
+    "src/metadataMergeDriver.ts",
     "test/**/*.ts"
   ],
   "exclude": ["node_modules", "out", "out-test"]

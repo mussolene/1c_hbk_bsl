@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import * as path from "node:path";
 
 interface Tag {
   name: string;
@@ -28,17 +30,51 @@ const externalNamespace = "http://v8.1c.ru/8.3/xcf/extrnprops";
 const predefinedNamespace = "http://v8.1c.ru/8.3/xcf/predef";
 const readableNamespace = "http://v8.1c.ru/8.3/xcf/readable";
 const coreNamespace = "http://v8.1c.ru/8.1/data/core";
+const compositionNamespace = "http://v8.1c.ru/8.1/data-composition-system/schema";
+const compositionSettings = "http://v8.1c.ru/8.1/data-composition-system/settings";
+const compositionRoot = "DataCompositionSchema";
+const compositionOrder = [
+  "dataSource", "dataSet", "dataSetLink", "calculatedField", "totalField", "parameter", "nestedSchema",
+  "template", "fieldTemplate", "groupTemplate", "groupHeaderTemplate", "totalFieldsTemplate", "defaultSettings", "settingsVariant",
+];
+const compositionRecords = new Set(["parameter", "settingsVariant", "dataSet"]);
 const formCollections = new Set(["ChildItems", "Attributes", "Commands", "Parameters", "Events"]);
 export const externalMetadataFiles = {
   "CommandInterface.xml": "CommandInterface", "MainSectionCommandInterface.xml": "CommandInterface",
   "HomePageWorkArea.xml": "HomePageWorkArea", "Predefined.xml": "PredefinedData",
   "Content.xml": "ExchangePlanContent", "AdditionalIndexes.xml": "AdditionalIndexes", "Schedule.xml": "JobSchedule",
 } as const;
-type ExternalMetadataKind = typeof externalMetadataFiles[keyof typeof externalMetadataFiles];
+type ExternalMetadataKind = typeof externalMetadataFiles[keyof typeof externalMetadataFiles] | typeof compositionRoot;
 export type MetadataMergeKind = "Configuration" | "Subsystem" | "Rights" | ExternalMetadataKind;
+export function comparisonKind(filename: string): "Form" | MetadataMergeKind | undefined {
+  const basename = path.basename(filename);
+  const ext = path.dirname(filename);
+  const category = path.basename(path.dirname(path.dirname(ext)));
+  if (basename === "Form.xml") return "Form";
+  if (basename === "Configuration.xml") return "Configuration";
+  if (path.basename(ext) === "Ext") {
+    if (basename === "Rights.xml" && category === "Roles") return "Rights";
+    if (basename === "Template.xml" && category === "Templates") return compositionRoot;
+    if (Object.hasOwn(externalMetadataFiles, basename)) {
+      if (basename === "Content.xml" && category !== "ExchangePlans" ||
+          basename === "Schedule.xml" && category !== "ScheduledJobs") return;
+      return externalMetadataFiles[basename as keyof typeof externalMetadataFiles];
+    }
+  }
+  if (path.extname(filename) !== ".xml") return;
+  let directory = path.dirname(filename);
+  while (path.basename(directory) === "Subsystems") {
+    const parent = path.dirname(directory);
+    if (existsSync(path.join(parent, "Configuration.xml"))) return "Subsystem";
+    directory = path.dirname(parent);
+  }
+  return undefined;
+}
+
 const externalNamespaces: Record<ExternalMetadataKind, string> = {
   CommandInterface: externalNamespace, HomePageWorkArea: externalNamespace, PredefinedData: predefinedNamespace,
   ExchangePlanContent: externalNamespace, AdditionalIndexes: externalNamespace, JobSchedule: externalNamespace,
+  DataCompositionSchema: compositionNamespace,
 };
 const commandSections = new Set(["CommandsVisibility", "CommandsPlacement", "CommandsOrder", "GroupsOrder", "SubsystemsOrder"]);
 const pageColumns = new Set(["LeftColumn", "RightColumn"]);
@@ -57,6 +93,52 @@ interface Element {
   attributes: string;
   signature: string;
   gaps: string[];
+  opaque?: true;
+}
+
+export function isDataCompositionSchema(xml: string): boolean | undefined {
+  let matches: boolean | undefined;
+  const parser = sax.parser(true, { xmlns: true, strictEntities: true });
+  const done = new Error();
+  parser.ondoctype = () => { throw done; };
+  parser.onopentag = (tag) => {
+    matches = tag.local === compositionRoot && tag.uri === compositionNamespace;
+    throw done;
+  };
+  try {
+    parser.write(xml);
+  } catch {
+    return matches ?? false;
+  }
+  return undefined;
+}
+
+function compositionBlocks(node: Element): Element[] {
+  const root = node.tag.local === compositionRoot;
+  const result: Element[] = [];
+  let block: Element[] = [];
+  const finish = (): void => {
+    if (!block.length) return;
+    const first = block[0];
+    result.push({ ...first, opaque: true, end: block.at(-1)!.end, children: [],
+      signature: JSON.stringify(block.map((item, index) => [
+        item.signature, index ? item.source.slice(block[index - 1].end, item.start).trim() : "",
+      ])) });
+    block = [];
+  };
+  for (const child of node.children) {
+    const structured = child.tag.uri === compositionNamespace &&
+      (root ? compositionRecords.has(child.tag.local) : child.tag.local === "query" || child.tag.local === "item");
+    if (structured) {
+      finish();
+      result.push(child);
+    } else {
+      if (block.length && (block[0].tag.uri !== child.tag.uri || block[0].tag.local !== child.tag.local)) finish();
+      block.push(child);
+    }
+  }
+  finish();
+  return result;
 }
 
 function parse(xml: string | null, metadata?: MetadataMergeKind): Element | undefined {
@@ -93,6 +175,11 @@ function parse(xml: string | null, metadata?: MetadataMergeKind): Element | unde
     const node = stack.pop()!;
     node.closeStart = node.tag.isSelfClosing ? node.openEnd : parser.startTagPosition - 1;
     node.end = parser.position;
+    if (metadata === compositionRoot && node.tag.uri === compositionNamespace &&
+        (node === root || (node.tag.local === "dataSet" || node.tag.local === "item") &&
+          (stack.at(-1) === root || stack.at(-1)?.tag.local === "dataSet" || stack.at(-1)?.tag.local === "item"))) {
+      node.children = compositionBlocks(node);
+    }
     let offset = node.openEnd;
     for (const child of node.children) {
       node.gaps.push(xml.slice(offset, child.start));
@@ -161,6 +248,11 @@ const key = (node: Element): string => JSON.stringify([
 ]);
 function metadataMember(node: Element, parent: string): string | undefined {
   const local = node.tag.local;
+  if (node.tag.uri === compositionNamespace && !node.opaque && (parent === compositionRoot && compositionRecords.has(local) ||
+      local === "item" && ["dataSet", "item"].includes(parent))) {
+    const uri = local === "settingsVariant" ? compositionSettings : compositionNamespace;
+    return node.children.find((child) => child.tag.local === "name" && child.tag.uri === uri)?.text.trim() || undefined;
+  }
   if (node.tag.uri === externalNamespace) {
     if (local === "Command" && commandSections.has(parent)) {
       const command = name(node);
@@ -222,6 +314,8 @@ const metadataLabels: Record<string, string> = {
   ChildItems: "Элементы", ExchangePlanContent: "Состав плана обмена", AutoRecord: "Авторегистрация",
   AdditionalIndexes: "Дополнительные индексы", IndexedFields: "Поля индекса", AdditionalFields: "Дополнительные поля",
   JobSchedule: "Расписание задания", Schedule: "Расписание",
+  DataCompositionSchema: "Схема компоновки данных", query: "Запрос", dataSet: "Набор данных",
+  parameter: "Параметр", settingsVariant: "Вариант настроек",
 };
 const label = (node: Element): string => {
   const labels: Record<string, string> = {
@@ -339,6 +433,7 @@ class Merge {
   constructor(private readonly priority: Side, private readonly metadata?: MetadataMergeKind) {}
 
   private memberKey(node: Element, parent: string): string {
+    if (node.opaque) return JSON.stringify([node.tag.uri, node.tag.local, "block"]);
     const member = this.metadata ? metadataMember(node, parent) : undefined;
     return member === undefined ? key(node) : JSON.stringify([node.tag.uri, node.tag.local, member.toLowerCase()]);
   }
@@ -358,6 +453,7 @@ class Merge {
   }
 
   private collection(local: string): boolean {
+    if (this.metadata === compositionRoot) return [compositionRoot, "dataSet", "item"].includes(local);
     if (this.metadata === "Rights") return local === "Rights" || local === "object" || local === "right";
     if (this.metadata === "CommandInterface") return commandSections.has(local) || local === "Visibility";
     if (this.metadata === "HomePageWorkArea") return pageColumns.has(local) || local === "Visibility";
@@ -432,12 +528,14 @@ class Merge {
         names: nodes.map((item) => item?.tag.attributes.name?.value ?? null) as Versions<string | null>,
         ids: nodes.map((item) => item?.tag.attributes.id?.value ?? null) as Versions<string | null>,
       } : parent?.subject;
-    const roleGroup = roles && parent?.parent === "Rights"
+    const section = roles && parent?.parent === "Rights"
       ? node.tag.local === "object" ? ["Объекты"]
-        : node.tag.local === "restrictionTemplate" ? ["Шаблоны ограничений"] : [] : [];
+        : node.tag.local === "restrictionTemplate" ? ["Шаблоны ограничений"] : []
+      : this.metadata === compositionRoot && parent?.parent === compositionRoot ?
+        [({ parameter: "Параметры", settingsVariant: "Варианты настроек", dataSet: "Наборы данных" } as Record<string, string>)[node.tag.local] ?? "Свойства"] : [];
     const location: Location = {
       keys: [...parent?.keys ?? [], part],
-      labels: [...parent?.labels ?? [], ...roleGroup, this.title(node, parent?.parent ?? "")],
+      labels: [...parent?.labels ?? [], ...section, this.title(node, parent?.parent ?? "")],
       parent: node.tag.local,
       subject,
     };
@@ -454,7 +552,10 @@ class Merge {
       (node.tag.local === "Schedule" || node.tag.local === "AdditionalIndex" ||
         (node.tag.local === "Command" && parent?.parent === "CommandsPlacement") ||
         (node.tag.local === "Item" && parent?.parent === "ExchangePlanContent"));
-    if (!base || !left || !right || typeDescription || atomicRight || atomicExternal || !nodes.some((item) => item?.children.length) ||
+    const atomicComposition = this.metadata === compositionRoot && parent?.parent === compositionRoot &&
+      ["parameter", "settingsVariant"].includes(node.tag.local);
+    if (!base || !left || !right || typeDescription || atomicRight || atomicExternal || atomicComposition ||
+        node.opaque || !nodes.some((item) => item?.children.length) ||
         nodes.some((item, index) => item && (item.tag.name !== node.tag.name || item.tag.uri !== node.tag.uri ||
           item.gaps.some((gap) => gap.trim()) ||
           namedChildren[index].size !== item.children.length))) {
@@ -572,6 +673,10 @@ class Merge {
         id: JSON.stringify([...location.keys, "@placement"]), path: [...location.labels, "Позиция добавленных элементов"],
         origin: "conflict", kind: "edit", values: [null, renderOrder([...left.keys()]), renderOrder([...right.keys()])],
       });
+    }
+    if (this.metadata === compositionRoot && location.parent === compositionRoot) {
+      const rank = (key: string): number => compositionOrder.indexOf((left.get(key) ?? right.get(key))!.tag.local);
+      if (result.every((key) => rank(key) >= 0)) result.sort((a, b) => rank(a) - rank(b));
     }
     return result;
   }
@@ -767,6 +872,7 @@ function rolePolicyProblems(base: Element | undefined, left: Element | undefined
 
 function validateMetadata(root: Element): string[] {
   if (root.tag.uri === rightsNamespace) return validateRights(root);
+  if (root.tag.uri === compositionNamespace) return validateDataComposition(root);
   if (root.tag.uri !== metadataNamespace) return validateExternal(root);
   const problems: string[] = [];
   const object = root.children[0];
@@ -783,6 +889,27 @@ function validateMetadata(root: Element): string[] {
       keys.add(key);
     }
   }
+  return problems;
+}
+
+function validateDataComposition(root: Element): string[] {
+  const problems: string[] = [];
+  const walk = (section: Element): void => {
+    const keys = new Set<string>();
+    for (const child of section.children) {
+      if (child.tag.uri !== compositionNamespace || child.opaque) continue;
+      const local = child.tag.local;
+      if (compositionRecords.has(local) || local === "item") {
+        const member = metadataMember(child, section.tag.local);
+        const key = JSON.stringify([local, member?.toLowerCase()]);
+        if (!member) problems.push(`Отсутствует имя записи СКД (${metadataLabels[local] ?? local}).`);
+        else if (keys.has(key)) problems.push(`Повтор записи СКД ${member} (${metadataLabels[local] ?? local}).`);
+        keys.add(key);
+      }
+      if (local === "dataSet" || local === "item") walk(child);
+    }
+  };
+  walk(root);
   return problems;
 }
 

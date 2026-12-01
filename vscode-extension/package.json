@@ -152,15 +152,15 @@
         { "command": "onecHbkBsl.openConfigurationFormModule", "when": "false" },
         { "command": "onecHbkBsl.openConfigurationBinaryForm", "when": "false" },
         { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml" },
-        { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceFilename == Rights.xml || resourceFilename =~ /^(CommandInterface|MainSectionCommandInterface|HomePageWorkArea|Predefined|Content|AdditionalIndexes|Schedule)\\.xml$/ && resourceDirname =~ /Ext$/ || resourceExtname == .xml && resourceDirname =~ /Subsystems$/" }
+        { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceFilename == Rights.xml || resourceFilename =~ /^(CommandInterface|MainSectionCommandInterface|HomePageWorkArea|Predefined|Content|AdditionalIndexes|Schedule|Template)\\.xml$/ && resourceDirname =~ /Ext$/ || resourceExtname == .xml && resourceDirname =~ /Subsystems$/" }
       ],
       "editor/title": [
         { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml", "group": "navigation" },
-        { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceFilename == Rights.xml || resourceFilename =~ /^(CommandInterface|MainSectionCommandInterface|HomePageWorkArea|Predefined|Content|AdditionalIndexes|Schedule)\\.xml$/ && resourceDirname =~ /Ext$/ || resourceExtname == .xml && resourceDirname =~ /Subsystems$/", "group": "navigation" }
+        { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceFilename == Rights.xml || resourceFilename =~ /^(CommandInterface|MainSectionCommandInterface|HomePageWorkArea|Predefined|Content|AdditionalIndexes|Schedule|Template)\\.xml$/ && resourceDirname =~ /Ext$/ || resourceExtname == .xml && resourceDirname =~ /Subsystems$/", "group": "navigation" }
       ],
       "explorer/context": [
         { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml", "group": "1_modification" },
-        { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceFilename == Rights.xml || resourceFilename =~ /^(CommandInterface|MainSectionCommandInterface|HomePageWorkArea|Predefined|Content|AdditionalIndexes|Schedule)\\.xml$/ && resourceDirname =~ /Ext$/ || resourceExtname == .xml && resourceDirname =~ /Subsystems$/", "group": "1_modification" }
+        { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceFilename == Rights.xml || resourceFilename =~ /^(CommandInterface|MainSectionCommandInterface|HomePageWorkArea|Predefined|Content|AdditionalIndexes|Schedule|Template)\\.xml$/ && resourceDirname =~ /Ext$/ || resourceExtname == .xml && resourceDirname =~ /Subsystems$/", "group": "1_modification" }
       ],
       "scm/resourceState/context": [
         { "command": "onecHbkBsl.compareMetadataXml", "when": "scmProvider == git && scmResourceGroup == merge", "group": "inline@1" }

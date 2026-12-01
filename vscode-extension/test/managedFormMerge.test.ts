@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planManagedForm, planMetadataXml, type MetadataMergeKind } from "../src/managedFormMerge";
+import { isDataCompositionSchema, planManagedForm, planMetadataXml, type MetadataMergeKind } from "../src/managedFormMerge";
 
 const form = (children: string, attributes = ""): string =>
   '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n'
@@ -396,4 +396,41 @@ test("index definitions and schedules require review when both branches change t
     planMetadataXml("JobSchedule", schedule("1", "2"), schedule("3", "2"), schedule("1", "4")),
   ];
   assert.ok(plans.every(({ changes }) => changes.some(({ origin, resolution }) => origin === "conflict" && resolution === undefined)));
+});
+
+const composition = (body: string): string => '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n'
+  + '<DataCompositionSchema xmlns="http://v8.1c.ru/8.1/data-composition-system/schema"' +
+  ' xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings">' + body + "</DataCompositionSchema>\r\n";
+
+test("merges schema parameters and named variants without losing repeated opaque sections", () => {
+  const preserved = "<calculatedField><dataPath>Сумма</dataPath></calculatedField>" +
+    "<calculatedField><dataPath>Цена</dataPath></calculatedField>";
+  const parameter = "<parameter><name>Период</name><value>1</value></parameter>";
+  const variant = "<settingsVariant><dcsset:name>Основной</dcsset:name></settingsVariant>";
+  const base = composition(preserved + parameter);
+  const left = base.replace(">1</value>", ">2</value>");
+  const right = composition(preserved + parameter + variant);
+  const plan = planMetadataXml("DataCompositionSchema", base, left, right);
+  assert.ok(isDataCompositionSchema(base));
+  assert.ok(!isDataCompositionSchema('<document xmlns="http://v8.1c.ru/8.2/data/spreadsheet"/>'));
+  assert.deepEqual(plan.problems, []);
+  assert.equal(plan.xml, composition(preserved + parameter.replace(">1</value>", ">2</value>") + variant));
+  assert.deepEqual(plan.changes.map(({ path }) => path.slice(1)), [["Параметры", "Период"], ["Варианты настроек", "Основной"]]);
+  assert.match(planMetadataXml("DataCompositionSchema", base, composition(parameter + parameter), base).problems.join(), /Повтор записи СКД/);
+});
+
+test("orders independent schema additions correctly and holds two edits to one named query", () => {
+  const parameter = "<parameter><name>Период</name></parameter>";
+  const variant = "<settingsVariant><dcsset:name>Основной</dcsset:name></settingsVariant>";
+  const independent = planMetadataXml("DataCompositionSchema", composition(""), composition(variant), composition(parameter));
+  assert.equal(independent.xml, composition(parameter + variant));
+  assert.ok(independent.changes.every(({ origin }) => origin !== "conflict"));
+
+  const variantOf = (query: string): string => composition("<dataSet><name>Объединение</name><item><name>Продажи</name>" +
+    "<field>А</field><field>Б</field><query>" + query + "</query></item></dataSet>");
+  const plan = planMetadataXml("DataCompositionSchema", variantOf("SELECT A\nFROM B"),
+    variantOf("SELECT C\nFROM B"), variantOf("SELECT A\nFROM D"), "merge-incoming");
+  assert.deepEqual(plan.problems, []);
+  assert.ok(plan.changes.some(({ path, origin, resolution }) =>
+    path.at(-1) === "Запрос" && path.includes("Продажи") && origin === "conflict" && resolution === undefined));
 });
