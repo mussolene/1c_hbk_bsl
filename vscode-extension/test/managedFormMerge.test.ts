@@ -278,12 +278,65 @@ test("common attributes hold divergent separation settings and changes in relate
   assert.deepEqual(planMetadataXml("CommonAttribute", base, separation, base.replace(">Base<", ">Comment<")).problems, []);
 });
 
-const objectMember = (kind: "Attribute" | "TabularSection" | "EnumValue" | "Dimension" | "Resource",
+const objectMember = (kind: "Attribute" | "TabularSection" | "EnumValue" | "Dimension" | "Resource" |
+  "AccountingFlag" | "ExtDimensionAccountingFlag",
   id: number, name: string, properties = "", children = ""): string =>
   `<${kind} uuid="00000000-0000-0000-0000-${String(id).padStart(12, "0")}">`
   + `<Properties><Name>${name}</Name>${properties}</Properties>`
   + (kind === "TabularSection" ? `<ChildObjects>${children}</ChildObjects>` : "")
   + `</${kind}>`;
+
+test("chart of accounts aligns both families of flag by UUID and validates each name scope", () => {
+  const flag = objectMember("AccountingFlag", 1, "Количественный", "<Comment>Описание</Comment>");
+  const extra = objectMember("ExtDimensionAccountingFlag", 2, "Количественный");
+  const version = (items: string): string => metadata("ChartOfAccounts", items, "<Name>Основной</Name>");
+  const base = version(flag + extra);
+  const renamed = version(flag.replace("Количественный", "Количество") + extra);
+  const comment = version(flag.replace("Описание", "Комментарий") + extra);
+  const plan = planMetadataXml("ChartOfAccounts", base, renamed, comment);
+  assert.deepEqual(plan.problems, []);
+  assert.equal(plan.xml, renamed.replace("Описание", "Комментарий"));
+  const duplicate = version(flag + objectMember("AccountingFlag", 3, "количественный") + extra);
+  assert.match(planMetadataXml("ChartOfAccounts", base, duplicate, base).problems.join(), /Дублируется имя/);
+  assert.match(planMetadataXml("ChartOfAccounts", base, version(flag + extra.replace("000000000002", "000000000001")), base)
+    .problems.join(), /Повтор UUID/);
+});
+
+test("accounting registers validate chart and flag family and reject mixed field bindings", () => {
+  const amount = objectMember("Resource", 1, "Сумма", "<Type>Number</Type><Balance>false</Balance>"
+    + "<AccountingFlag>ChartOfAccounts.Main.AccountingFlag.Old</AccountingFlag>"
+    + "<ExtDimensionAccountingFlag>ChartOfAccounts.Main.ExtDimensionAccountingFlag.Amount</ExtDimensionAccountingFlag>");
+  const base = metadata("AccountingRegister", amount,
+    "<Name>Register</Name><ChartOfAccounts>ChartOfAccounts.Main</ChartOfAccounts><Correspondence>true</Correspondence>");
+  const newFlag = base.replace("AccountingFlag.Old", "AccountingFlag.New");
+  const newType = base.replace(">Number<", ">Decimal<");
+  const newExtra = base.replace("ExtDimensionAccountingFlag.Amount", "ExtDimensionAccountingFlag.Volume");
+  assert.deepEqual(planMetadataXml("AccountingRegister", base, newFlag, base.replace(">Register<", ">Renamed<")).problems, []);
+  const balanced = base.replace("<Balance>false", "<Balance>true");
+  assert.deepEqual(planMetadataXml("AccountingRegister", base, balanced, base).problems, []);
+  for (const other of [newType, newExtra, balanced]) {
+    assert.match(planMetadataXml("AccountingRegister", base, newFlag, other).problems.join(),
+      /сочетание типа, балансового признака и признаков учёта поля Сумма/);
+  }
+  const wrongKind = base.replace("Main.AccountingFlag.Old", "Main.ExtDimensionAccountingFlag.Old");
+  const wrongChart = base.replace("Main.AccountingFlag.Old", "Other.AccountingFlag.Old");
+  for (const version of [wrongKind, wrongChart]) {
+    assert.match(planMetadataXml("AccountingRegister", base, version, base).problems.join(), /должна указывать на признак учёта плана/);
+  }
+  const mode = base.replace("<Correspondence>true", "<Correspondence>false");
+  assert.match(planMetadataXml("AccountingRegister", base, newFlag, mode).problems.join(), /корреспонденции пересекается/);
+  assert.deepEqual(planMetadataXml("AccountingRegister", base, newFlag, mode, "take-incoming").problems, []);
+});
+
+test("chart flags for extra dimensions are linked to extra-dimension settings", () => {
+  const flag = objectMember("ExtDimensionAccountingFlag", 1, "Количественный");
+  const descriptor = (member: string, count: number): string => metadata("ChartOfAccounts", member,
+    `<Name>Main</Name><ExtDimensionTypes>ChartOfCharacteristicTypes.Main</ExtDimensionTypes><MaxExtDimensionCount>${count}</MaxExtDimensionCount>`);
+  const base = descriptor(flag, 3);
+  const changedFlag = descriptor(flag.replace("Количественный", "Количество"), 3);
+  const changedCount = descriptor(flag, 2);
+  assert.match(planMetadataXml("ChartOfAccounts", base, changedFlag, changedCount).problems.join(), /настроек субконто/);
+});
 
 test("information registers merge independent changes and hold a new combined record key", () => {
   const dimension = objectMember("Dimension", 1, "Товар", "<Comment>Описание</Comment><Type>Ref</Type>");

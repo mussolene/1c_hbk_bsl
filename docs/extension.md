@@ -138,6 +138,22 @@ HBK и локальный Git-драйвер обрабатывают `EventSubs
 пересечение их правок с изменениями состава, типа или автоиспользования
 также оставляют конфликт.
 
+### Слияние XML регистров бухгалтерии и планов счетов
+
+HBK и локальный Git-драйвер обрабатывают `AccountingRegisters/<Имя>.xml` и
+`ChartsOfAccounts/<Имя>.xml`. Измерения, ресурсы, реквизиты, признаки учёта
+и признаки учёта субконто сопоставляются по UUID. Два вида признаков могут
+иметь одинаковое имя. Дубли внутри одного вида требуют разрешения.
+
+В регистре HBK проверяет, что ссылка на признак имеет нужный вид и указывает
+на связанный план счетов. Пересекающиеся правки типа, балансового признака и
+привязки одного поля оставляют конфликт. Смена плана счетов, корреспонденции
+или настроек субконто требует проверки, если она пересекается со структурными
+изменениями другой ветки.
+
+Git-драйвер получает один XML за вызов. Для проверки наличия признака по
+указанной ссылке потребуется итоговый план счетов после слияния.
+
 ### Командный интерфейс и другие XML метаданных
 
 В `CommandInterface.xml` и `MainSectionCommandInterface.xml` команда
@@ -158,7 +174,7 @@ HBK и локальный Git-драйвер обрабатывают `EventSubs
 | `ScheduledJobs/*/Ext/Schedule.xml` | Расписание целиком. Изменения с двух сторон требуют проверки |
 
 Структурное слияние рассчитано на перечисленные файлы иерархической
-выгрузки. Для XML-описаний регистров бухгалтерии и расчёта,
+выгрузки. Для XML-описаний регистров расчёта,
 табличных макетов, `ClientApplicationInterface.xml`,
 `Flowchart.xml`, `Help.xml`, `Picture.xml` и `WSDefinition.xml` действуют
 обычные правила Git. Они же действуют для `Form.bin` и линейной выгрузки.
@@ -443,6 +459,19 @@ Independent entries merge, while duplicate references and competing edits
 to one entry require review. Divergent data separation settings or changes
 that intersect with membership, type, or automatic use also require review.
 
+### Merging accounting registers and charts of accounts
+
+HBK and its local driver handle `AccountingRegisters/<Name>.xml` and
+`ChartsOfAccounts/<Name>.xml`. Dimensions, resources, attributes, and both
+kinds of accounting flags match by UUID. Each flag kind has its own name scope.
+
+The register's flag references must identify the linked chart and the
+expected kind of flag. Changes in both branches that combine a field type,
+balance setting, and flag binding in a new way require review. The same
+applies when linked register or extra-dimension settings intersect with
+structural edits. To verify that a named flag exists, compare the resulting
+register and chart together. The Git driver receives one XML file per call.
+
 ### Command interface and other metadata XML
 
 For `CommandInterface.xml` and `MainSectionCommandInterface.xml`, HBK shows
@@ -457,7 +486,7 @@ The HBK command and local merge protection also cover
 
 Structural merging is limited to the supported files in hierarchical
 exports. Regular Git rules apply to unsupported metadata descriptors such as
-accounting or calculation registers, spreadsheet templates,
+calculation registers, spreadsheet templates,
 `ClientApplicationInterface.xml`, `Flowchart.xml`,
 `Help.xml`, `Picture.xml`, `WSDefinition.xml`, `Form.bin`, and linear exports.
 Designer generates `ConfigDumpInfo.xml` during export.

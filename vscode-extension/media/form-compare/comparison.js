@@ -46,7 +46,8 @@
     : ({ Catalog: "справочника", Document: "документа", Enum: "перечисления",
       InformationRegister: "регистра сведений", AccumulationRegister: "регистра накопления",
       ChartOfCharacteristicTypes: "плана видов характеристик", ExchangePlan: "плана обмена",
-      EventSubscription: "подписки на событие", CommonAttribute: "общего реквизита" })[view.kind] ?? "метаданных";
+      EventSubscription: "подписки на событие", CommonAttribute: "общего реквизита",
+      AccountingRegister: "регистра бухгалтерии", ChartOfAccounts: "плана счетов" })[view.kind] ?? "метаданных";
   header.append(element("h1", "", view.conflict ? `Объединение ${subject}` : `Изменения ${subject}`));
   const status = element("p", "status");
   status.setAttribute("role", "status");
@@ -122,7 +123,7 @@
   function visiblePath(change) {
     const descriptor = ["Configuration", "Subsystem", "Catalog", "Document", "Enum",
       "InformationRegister", "AccumulationRegister", "ChartOfCharacteristicTypes", "ExchangePlan",
-      "EventSubscription", "CommonAttribute"].includes(view.kind);
+      "EventSubscription", "CommonAttribute", "AccountingRegister", "ChartOfAccounts"].includes(view.kind);
     const path = change.path.slice(descriptor ? 2 : 1);
     if (!path.length) return [sections[0]];
     if (!sections.includes(path[0])) {

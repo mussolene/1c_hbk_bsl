@@ -50,12 +50,14 @@ export const objectMetadataDirectories = {
   InformationRegisters: "InformationRegister", AccumulationRegisters: "AccumulationRegister",
   ChartsOfCharacteristicTypes: "ChartOfCharacteristicTypes", ExchangePlans: "ExchangePlan",
   EventSubscriptions: "EventSubscription", CommonAttributes: "CommonAttribute",
+  AccountingRegisters: "AccountingRegister", ChartsOfAccounts: "ChartOfAccounts",
 } as const;
 type ObjectMetadataKind = typeof objectMetadataDirectories[keyof typeof objectMetadataDirectories];
 export type MetadataMergeKind = "Configuration" | "Subsystem" | "Rights" | ExternalMetadataKind | ObjectMetadataKind;
 export const objectMetadataKinds: ReadonlySet<string> = new Set(Object.values(objectMetadataDirectories));
 const objectFieldKinds = new Set(["Attribute", "TabularSection", "Dimension", "Resource"]);
-const objectChildKinds = new Set([...objectFieldKinds, "Command", "EnumValue"]);
+const accountingFlagKinds = ["AccountingFlag", "ExtDimensionAccountingFlag"] as const;
+const objectChildKinds = new Set([...objectFieldKinds, "Command", "EnumValue", ...accountingFlagKinds]);
 const subscriptionSettings = ["Source", "Event", "Handler"];
 const separationSettings = [
   "DataSeparation", "SeparatedDataUse", "DataSeparationValue", "DataSeparationUse", "ConditionalSeparation",
@@ -340,6 +342,10 @@ const metadataLabels: Record<string, string> = {
   ExchangePlan: "План обмена", DistributedInfoBase: "Распределённая информационная база",
   IncludeConfigurationExtensions: "Включать расширения конфигурации",
   EventSubscription: "Подписка на событие", CommonAttribute: "Общий реквизит",
+  AccountingRegister: "Регистр бухгалтерии", ChartOfAccounts: "План счетов",
+  AccountingFlag: "Признак учёта", ExtDimensionAccountingFlag: "Признак учёта субконто",
+  Balance: "Балансовый", Correspondence: "Корреспонденция", ExtDimensionTypes: "Виды субконто",
+  MaxExtDimensionCount: "Максимальное количество субконто",
   Source: "Источник", Event: "Событие", Handler: "Обработчик",
   AutoUse: "Автоиспользование", DataSeparation: "Разделение данных",
   Use: "Использование", ConditionalSeparation: "Условное разделение",
@@ -1013,6 +1019,57 @@ function linkedMetadataProblem(
   return undefined;
 }
 
+function accountingMembers(object: Element, kinds: readonly string[]): Element[] {
+  const children = object.children.find((node) => node.tag.uri === metadataNamespace && node.tag.local === "ChildObjects");
+  return children?.children.filter((item) => item.tag.uri === metadataNamespace && kinds.includes(item.tag.local)) ?? [];
+}
+
+function accountingMergeProblems(
+  kind: "AccountingRegister" | "ChartOfAccounts", base: Element, left: Element, right: Element, result: Element,
+): string[] {
+  const register = kind === "AccountingRegister";
+  const bindings = register ? ["Type", "Balance", ...accountingFlagKinds] : ["Type"];
+  const settings = register ? ["ChartOfAccounts", "Correspondence"] : ["ExtDimensionTypes", "MaxExtDimensionCount"];
+  const kinds = register ? ["Dimension", "Resource"] : ["ExtDimensionAccountingFlag"];
+  const versions = [base, left, right, result].map((root) => {
+    const members = accountingMembers(root.children[0], kinds);
+    const fields = new Map(members.map((item) => {
+      const properties = item.children.find((node) => node.tag.uri === metadataNamespace && node.tag.local === "Properties");
+      const key = JSON.stringify([item.tag.local, item.tag.attributes.uuid?.value.toLowerCase()]);
+      const values = bindings.map((name) => properties?.children.find((node) =>
+        node.tag.uri === metadataNamespace && node.tag.local === name)?.signature ?? "");
+      return [key, { values, name: objectChildName(item) }];
+    }));
+    return { settings: mergeSettings(root, settings), fields, structure: JSON.stringify([...fields]) };
+  });
+  const [original, main, incoming, merged] = versions;
+  const mainSettings = !sameOrder(original.settings, main.settings);
+  const incomingSettings = !sameOrder(original.settings, incoming.settings);
+  const novel = (side: typeof main): boolean =>
+    !sameOrder(side.settings, merged.settings) || side.structure !== merged.structure;
+  const conflictingSettings = mainSettings && incomingSettings && !sameOrder(main.settings, incoming.settings);
+  const linkedChanges = mainSettings && original.structure !== incoming.structure ||
+    incomingSettings && original.structure !== main.structure;
+  const problems: string[] = [];
+  if ((conflictingSettings || linkedChanges) && novel(main) && novel(incoming)) {
+    problems.push(register
+      ? "Смена плана счетов или корреспонденции пересекается с правками настроек регистра, измерений или ресурсов."
+      : "Изменения настроек субконто пересекаются с правками другого участника слияния.");
+  }
+  if (register) {
+    for (const [key, field] of merged.fields) {
+      const before = original.fields.get(key)?.values;
+      const ours = main.fields.get(key)?.values;
+      const theirs = incoming.fields.get(key)?.values;
+      if (before && ours && theirs && !sameOrder(before, ours) && !sameOrder(before, theirs) &&
+          !sameOrder(field.values, ours) && !sameOrder(field.values, theirs)) {
+        problems.push(`Проверьте сочетание типа, балансового признака и признаков учёта поля ${field.name ?? ""}.`.trim());
+      }
+    }
+  }
+  return problems;
+}
+
 function validateMetadata(root: Element): string[] {
   if (root.tag.uri === rightsNamespace) return validateRights(root);
   if (root.tag.uri === compositionNamespace) return validateDataComposition(root);
@@ -1021,6 +1078,25 @@ function validateMetadata(root: Element): string[] {
   const object = root.children[0];
   const properties = object.children.find((child) => child.tag.uri === metadataNamespace && child.tag.local === "Properties");
   if (objectMetadataKinds.has(object.tag.local)) {
+    if (object.tag.local === "AccountingRegister") {
+      const chart = properties && childText(properties, "ChartOfAccounts");
+      if (!chart || !/^ChartOfAccounts\.[\p{L}\p{N}_]+$/iu.test(chart)) {
+        problems.push("Укажите план счетов регистра бухгалтерии.");
+      } else {
+        for (const field of accountingMembers(object, ["Dimension", "Resource"])) {
+          const props = field.children.find((node) => node.tag.uri === metadataNamespace && node.tag.local === "Properties");
+          if (!props) continue;
+          for (const kind of accountingFlagKinds) {
+            const reference = childText(props, kind);
+            if (!reference) continue;
+            const prefix = `${chart}.${kind}.`.toLowerCase();
+            if (!reference.toLowerCase().startsWith(prefix) || !/^[\p{L}\p{N}_]+$/u.test(reference.slice(prefix.length))) {
+              problems.push(`Ссылка ${reference} должна указывать на ${metadataLabels[kind].toLowerCase()} плана ${chart}.`);
+            }
+          }
+        }
+      }
+    }
     if (object.tag.local === "ExchangePlan" && properties && ["true", "1"].includes(childText(properties, "IncludeConfigurationExtensions") ?? "") &&
         !["true", "1"].includes(childText(properties, "DistributedInfoBase") ?? "")) {
       problems.push("Включение расширений конфигурации требует распределённой информационной базы.");
@@ -1219,6 +1295,9 @@ function planXml(
       if ((metadata === "EventSubscription" || metadata === "CommonAttribute") && base && left && right) {
         const problem = linkedMetadataProblem(metadata, base, left, right, result);
         if (problem) problems.push(problem);
+      }
+      if ((metadata === "AccountingRegister" || metadata === "ChartOfAccounts") && base && left && right) {
+        problems.push(...accountingMergeProblems(metadata, base, left, right, result));
       }
     }
     else problems.push(metadata ? "Результат удаляет XML метаданных." : "Результат удаляет файл формы.");
