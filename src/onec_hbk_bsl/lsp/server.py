@@ -176,6 +176,7 @@ from onec_hbk_bsl.analysis.formatter import (
 )
 from onec_hbk_bsl.analysis.lsp_positions import utf16_len
 from onec_hbk_bsl.analysis.platform_api import PlatformApi, get_platform_api
+from onec_hbk_bsl.analysis.query_field_resolver import normalize_type_info
 from onec_hbk_bsl.analysis.rename_plan import RenameRefused, build_rename_plan
 from onec_hbk_bsl.analysis.semantic_facts import UnusedVariableScopeCache
 from onec_hbk_bsl.analysis.type_inference import RETURN_TYPE_MAP as _TYPE_RETURN_MAP
@@ -185,6 +186,7 @@ from onec_hbk_bsl.indexer.db_path import resolve_index_db_path
 from onec_hbk_bsl.indexer.incremental import IncrementalIndexer
 from onec_hbk_bsl.indexer.metadata_registry import (
     ALL_COLLECTION_NAMES_RU,
+    KIND_TO_COLLECTION,
     META_COLLECTION_ALIASES,
     METADATA_ROOT_NAME,
     METADATA_ROOT_NAME_CF,
@@ -2776,14 +2778,16 @@ def on_completion(ls: BslLanguageServer, params: CompletionParams) -> Completion
     index = ls.symbol_index_for_path(path)
     pos = params.position
     content = ls._doc_get(uri, "")
-    lines = content.splitlines()
+    document_context = _get_lsp_document_context(ls, uri, content, allow_sync_build=False)
+    lines = document_context.snapshot.lines if document_context else content.splitlines()
 
     if pos.line >= len(lines):
         return None
 
     line_text = lines[pos.line]
-    col = min(pos.character, len(line_text))
-    prefix_line = line_text[:col]
+    prefix_line = line_text.encode("utf-16-le")[: pos.character * 2].decode(
+        "utf-16-le", errors="ignore"
+    )
 
     items: list[CompletionItem] = []
 
@@ -2794,6 +2798,12 @@ def on_completion(ls: BslLanguageServer, params: CompletionParams) -> Completion
         before_dot = prefix_line[:dot_idx]
         obj_name = _last_identifier(before_dot)
         member_prefix = prefix_line[dot_idx + 1 :]
+
+        typed_items = _typed_member_completions(
+            ls, index, uri, content, pos.line, before_dot, member_prefix, document_context
+        )
+        if typed_items is not None:
+            return CompletionList(is_incomplete=False, items=typed_items)
 
         # Try to resolve obj_name as a known type (direct type name reference)
         type_completions = ls.platform_api.get_method_completions(obj_name)
@@ -2875,7 +2885,7 @@ def on_completion(ls: BslLanguageServer, params: CompletionParams) -> Completion
         # ---- metadata: Контрагенты. → attributes/TS; Справочники. → names ---
         if not items:
             metadata_kind = None
-            document_context = _get_lsp_document_context(
+            document_context = document_context or _get_lsp_document_context(
                 ls,
                 uri,
                 content,
@@ -3055,12 +3065,162 @@ def _metadata_object_name_from_chain(
     return None
 
 
+_METADATA_VALUE_TYPES = {
+    f"{kind}{suffix}": (kind, form)
+    for kind in KIND_TO_COLLECTION
+    for suffix, form in (("Ref", "Ссылка"), ("Object", "Объект"), ("RecordSet", "НаборЗаписей"))
+}
+_METADATA_VALUE_TYPES.update(
+    {
+        f"{root}{form}".casefold(): (kind, form)
+        for kind, root in (
+            ("Catalog", "Справочник"),
+            ("Document", "Документ"),
+            ("Enum", "Перечисление"),
+            ("ExchangePlan", "ПланОбмена"),
+            ("ChartOfAccounts", "ПланСчетов"),
+            ("ChartOfCharacteristicTypes", "ПланВидовХарактеристик"),
+            ("ChartOfCalculationTypes", "ПланВидовРасчета"),
+            ("BusinessProcess", "БизнесПроцесс"),
+            ("Task", "Задача"),
+            ("Report", "Отчет"),
+            ("DataProcessor", "Обработка"),
+            ("InformationRegister", "РегистрСведений"),
+            ("AccumulationRegister", "РегистрНакопления"),
+            ("AccountingRegister", "РегистрБухгалтерии"),
+            ("CalculationRegister", "РегистрРасчета"),
+        )
+        for form in ("Ссылка", "Объект", "НаборЗаписей")
+    }
+)
+_METADATA_VALUE_TYPES = {name.casefold(): target for name, target in _METADATA_VALUE_TYPES.items()}
+_OBJECT_MEMBER_KINDS = frozenset({"attribute", "tabular_section", "enum_value"})
+
+
+def _typed_member_completions(
+    ls: BslLanguageServer,
+    index: SymbolIndex,
+    uri: str,
+    content: str,
+    line: int,
+    before_dot: str,
+    prefix: str,
+    context: _LspDocumentContext | None,
+) -> list[CompletionItem] | None:
+    if prefix and not _is_bsl_identifier(prefix):
+        return None
+    dot_col = len(before_dot.encode("utf-8"))
+    if not dot_col:
+        return None
+    context = context or _get_lsp_document_context(
+        ls,
+        uri,
+        content,
+        allow_sync_build=_allow_sync_local_scope_parse(content),
+    )
+    if context is None:
+        return None
+    root = getattr(context.tree, "root_node", None)
+    if root is None or not hasattr(root, "descendant_for_point_range"):
+        return None
+    node = root.descendant_for_point_range((line, dot_col - 1), (line, dot_col))
+    receiver = None
+    while node is not None and node.end_point <= (line, dot_col):
+        if node.type in {"access", "property_access", "call_expression"}:
+            receiver = node
+        node = node.parent
+    if receiver is None:
+        return None
+    if context.type_engine is None:
+        context.type_engine = BslTypeEngine(context.tree, module_path=_uri_to_path(uri))
+    engine = context.type_engine
+
+    def resolve_member(
+        owner_type: str, owner_names: frozenset[str], member_name: str
+    ) -> tuple[str, frozenset[str] | None]:
+        target = _METADATA_VALUE_TYPES.get(owner_type.casefold())
+        if target is None:
+            return "", None
+        tokens = set()
+        for owner in owner_names:
+            fields = [
+                member
+                for member in index.get_meta_members(owner, member_name, object_kind=target[0])
+                if member["name"].casefold() == member_name.casefold()
+                and member["kind"] in _OBJECT_MEMBER_KINDS
+            ]
+            if len(fields) != 1:
+                return "", None
+            if fields[0]["kind"] == "tabular_section":
+                return "ТабличнаяЧасть", None
+            types = normalize_type_info(fields[0]["type_info"])
+            if not types:
+                return "", None
+            tokens.update(types)
+        if len(tokens) == 1 and not next(iter(tokens)).is_ref:
+            return next(iter(tokens)).display, None
+        kinds = {token.kind for token in tokens}
+        if len(kinds) == 1 and "" not in kinds:
+            return f"{next(iter(kinds))}Ref", frozenset(token.name for token in tokens)
+        return "", None
+
+    generic, specific = engine.infer_node_types(receiver, line, member_resolver=resolve_member)
+    target = _METADATA_VALUE_TYPES.get((generic or "").casefold())
+    if generic is None or (specific and target is None):
+        return None
+    identities = [specific] if isinstance(specific, str) else specific or []
+    prefix_folded = prefix.casefold()
+    items = []
+    by_label: dict[str, list[tuple[str, CompletionItem]]] = {}
+    if target:
+        for identity in identities:
+            owner = identity.rpartition(".")[2]
+            for item in _meta_dot_completions(
+                index,
+                owner,
+                prefix,
+                object_kind=target[0],
+                member_kinds=_OBJECT_MEMBER_KINDS,
+            ):
+                by_label.setdefault(item.label.casefold(), []).append((owner, item))
+    for label, variants in by_label.items():
+        sources = {owner for owner, _ in variants}
+        item = variants[0][1]
+        if len(identities) > 1:
+            item.detail = " / ".join(f"{owner}: {option.detail}" for owner, option in variants)
+        item.sort_text = f"{0 if len(sources) == len(identities) else 1}:{label}"
+        items.append(item)
+    for entry in ls.platform_api.get_method_completions(generic):
+        label = entry["label"]
+        if not label.casefold().startswith(prefix_folded) or label.casefold() in by_label:
+            continue
+        kind = entry.get("kind", "")
+        insert, fmt = (
+            _make_snippet(label, entry.get("signature"))
+            if kind in {"function", "procedure", "method"}
+            else (label, InsertTextFormat.PlainText)
+        )
+        items.append(
+            CompletionItem(
+                label=label,
+                kind=_COMPLETION_KIND_MAP.get(kind, CompletionItemKind.Method),
+                detail=entry.get("signature", ""),
+                documentation=entry.get("description", ""),
+                insert_text=insert,
+                insert_text_format=fmt,
+                sort_text=f"0:{label.casefold()}",
+            )
+        )
+    return items if items or identities else None
+
+
 def _meta_dot_completions(
     index: SymbolIndex,
     obj_name: str,
     member_prefix: str,
     *,
     object_kind: str | None = None,
+    member_kinds: frozenset[str] | None = None,
 ) -> list[CompletionItem]:
     """
     Return metadata-based completion items for ``obj_name.member_prefix``.
@@ -3125,6 +3285,8 @@ def _meta_dot_completions(
     for member in members:
         label = member["name"]
         kind_str = member["kind"]
+        if member_kinds is not None and kind_str not in member_kinds:
+            continue
         if kind_str == "tabular_section":
             ck = CompletionItemKind.Class
         elif kind_str == "form_command":
@@ -3140,7 +3302,11 @@ def _meta_dot_completions(
         }.get(kind_str, kind_str)
         detail_parts = [kind_ru]
         if member.get("type_info"):
-            detail_parts.append(f"Тип: {member['type_info']}")
+            types = " | ".join(
+                f"{token.display.replace('.', 'Ссылка.', 1)}" if token.is_ref else token.display
+                for token in normalize_type_info(member["type_info"])
+            )
+            detail_parts.append(f"Тип: {types}")
         if member.get("synonym_ru") and member["synonym_ru"] != label:
             detail_parts.append(member["synonym_ru"])
         items.append(

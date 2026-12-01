@@ -98,6 +98,7 @@ tree_sitter_hbk grammar rather than assumed from syntax alone:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -253,6 +254,9 @@ _TYPEOF_NAMES = frozenset({"типзнч", "typeof"})
 _TYPE_FN_NAMES = frozenset({"тип", "type"})
 _OR_OPERATOR_NAMES = frozenset({"или", "or"})
 
+_InferredType = tuple[str, frozenset[str] | None]
+MemberTypeResolver = Callable[[str, frozenset[str], str], _InferredType]
+
 
 # ---------------------------------------------------------------------------
 # Scope
@@ -281,22 +285,41 @@ class TypeScope:
 
     _vars: dict[str, tuple[str, frozenset[str] | None]] = field(default_factory=dict)
     parent: TypeScope | None = None
+    _assignments: dict[str, list[tuple[tuple[int, int], _InferredType]]] = field(
+        default_factory=dict
+    )
 
-    def set(self, name: str, type_name: str, specific: frozenset[str] | None = None) -> None:
-        if type_name:
-            self._vars[name.casefold()] = (type_name, specific)
+    def set(
+        self,
+        name: str,
+        type_name: str,
+        specific: frozenset[str] | None = None,
+        *,
+        at: tuple[int, int] = (-1, -1),
+    ) -> None:
+        key = name.casefold()
+        value = (type_name, specific)
+        if type_name or at[0] >= 0:
+            self._vars[key] = value
+            self._assignments.setdefault(key, []).append((at, value))
 
-    def get_full(self, name: str) -> tuple[str | None, frozenset[str] | None]:
+    def get_full(
+        self, name: str, *, before: tuple[int, int] | None = None
+    ) -> tuple[str | None, frozenset[str] | None]:
         name_lo = name.casefold()
         scope: TypeScope | None = self
         while scope is not None:
-            if name_lo in scope._vars:
+            if before is not None:
+                for at, value in reversed(scope._assignments.get(name_lo, [])):
+                    if at <= before:
+                        return value
+            elif name_lo in scope._vars:
                 return scope._vars[name_lo]
             scope = scope.parent
         return None, None
 
     def get(self, name: str) -> str | None:
-        return self.get_full(name)[0]
+        return self.get_full(name)[0] or None
 
     def all_vars(self) -> dict[str, str]:
         """Merge all visible variables (inner scope wins), generic type only."""
@@ -306,7 +329,7 @@ class TypeScope:
             for k, (type_name, _specific) in scope._vars.items():
                 merged.setdefault(k, type_name)
             scope = scope.parent
-        return merged
+        return {name: kind for name, kind in merged.items() if kind}
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +364,9 @@ class BslTypeEngine:
         # Maps 0-based (start_line, end_line) → TypeScope for each procedure/
         # function and each narrowed if/elseif branch (see scope_at_line).
         self._proc_scopes: list[tuple[int, int, TypeScope]] = []  # (start, end, scope)
+        self._local_functions: dict[str, Any] = {}
+        self._local_returns: dict[str, _InferredType] = {}
+        self._return_depth = 0
 
         if module_path is not None:
             self._seed_implicit_module_vars(module_path)
@@ -348,6 +374,11 @@ class BslTypeEngine:
         root = getattr(tree, "root_node", None)
         if root is not None and isinstance(getattr(root, "text", None), (bytes, type(None))):
             # Only process real tree-sitter trees (bytes text, not regex fallback)
+            for child in root.named_children:
+                if child.type == "function_definition":
+                    name = child.child_by_field_name("name")
+                    if name is not None:
+                        self._local_functions[_node_text(name).casefold()] = child
             self._walk(root, self._module_scope)
 
     # ------------------------------------------------------------------
@@ -410,11 +441,18 @@ class BslTypeEngine:
         self,
         node: Any,
         line0: int,
+        *,
+        member_resolver: MemberTypeResolver | None = None,
     ) -> tuple[str | None, str | list[str] | None]:
         """Return generic and metadata-specific types from one existing CST resolution."""
         scope = self.scope_at_line(line0)
         if getattr(node, "type", None) in {"access", "call_expression", "property_access"}:
-            type_name, specific = self._resolve_access_chain(node, scope)
+            type_name, specific = self._resolve_access_chain(
+                node,
+                scope,
+                member_resolver=member_resolver,
+                before=tuple(node.start_point) if member_resolver is not None else None,
+            )
         else:
             type_name, specific = self._resolve_expr(node, scope)
         generic = type_name or None
@@ -472,7 +510,7 @@ class BslTypeEngine:
             # Перем Имя; — declare without type
             for child in node.children:
                 if child.type == "identifier":
-                    scope.set(_node_text(child), "")
+                    scope.set(_node_text(child), "", at=tuple(child.end_point))
 
         elif ntype == "for_each_statement":
             self._handle_for_each(node, scope)
@@ -507,7 +545,7 @@ class BslTypeEngine:
             if child.type == "parameter":
                 for pc in child.children:
                     if pc.type == "identifier":
-                        scope.set(_node_text(pc), "")
+                        scope.set(_node_text(pc), "", at=tuple(pc.end_point))
                         break
 
     def _handle_assignment(self, node: Any, scope: TypeScope) -> None:
@@ -524,7 +562,40 @@ class BslTypeEngine:
 
         if lhs_name and rhs_node is not None:
             type_name, specific = self._resolve_expr(rhs_node, scope)
-            scope.set(lhs_name, type_name, specific)
+            scope.set(lhs_name, type_name, specific, at=tuple(node.end_point))
+
+    def _local_return_type(self, name: str) -> _InferredType:
+        key = name.casefold()
+        if key in self._local_returns:
+            return self._local_returns[key]
+        function = self._local_functions.get(key)
+        if function is None or self._return_depth >= 32:
+            return "", None
+        self._local_returns[key] = "", None  # Break recursive calls.
+        scope = TypeScope()
+        self._return_depth += 1
+        try:
+            for child in function.named_children:
+                if child.type in {"assignment_statement", "var_statement"}:
+                    self._walk(child, scope)
+                elif child.type == "return_statement":
+                    result = child.child_by_field_name("result")
+                    if result is not None:
+                        self._local_returns[key] = self._resolve_expr(result, scope)
+                    break
+                elif child.type not in {
+                    "FUNCTION_KEYWORD",
+                    "identifier",
+                    "parameters",
+                    "comment",
+                    "EXPORT_KEYWORD",
+                    "ENDFUNCTION_KEYWORD",
+                }:
+                    # Conditional exits and side effects need control-flow analysis.
+                    break
+        finally:
+            self._return_depth -= 1
+        return self._local_returns[key]
 
     def _handle_for_each(self, node: Any, scope: TypeScope) -> None:
         # Для Каждого <iter> Из <collection> Цикл <body> КонецЦикла
@@ -753,6 +824,8 @@ class BslTypeEngine:
             ct = child.type
             if ct == "new_expression":
                 return self._resolve_new(child), None
+            elif ct == "method_call":
+                return self._local_return_type(_node_text(child.child_by_field_name("name")))
             elif ct in ("call_expression", "property_access"):
                 return self._resolve_access_chain(child, scope)
             elif ct == "identifier":
@@ -774,7 +847,12 @@ class BslTypeEngine:
         return ""
 
     def _resolve_access_chain(
-        self, node: Any, scope: TypeScope
+        self,
+        node: Any,
+        scope: TypeScope,
+        *,
+        member_resolver: MemberTypeResolver | None = None,
+        before: tuple[int, int] | None = None,
     ) -> tuple[str, frozenset[str] | None]:
         """
         Resolve the type produced by a `call_expression`/`property_access`
@@ -792,13 +870,16 @@ class BslTypeEngine:
         the generic type and cleared as soon as a hop fails to resolve.
         """
         steps = self._flatten_chain(node)
-        if not steps or steps[0][0] != "id":
+        if not steps or steps[0][0] not in {"id", "call"}:
             return "", None
 
         base_name = steps[0][1]
-        scoped_type, scoped_specific = scope.get_full(base_name)
+        scoped_type, scoped_specific = scope.get_full(base_name, before=before)
         global_type = _GLOBAL_MANAGER_TYPES.get(base_name.casefold())
-        if scoped_type is not None:
+        if steps[0][0] == "call":
+            current_type, specific = self._local_return_type(base_name)
+            remaining = steps[1:]
+        elif scoped_type is not None:
             # A local value shadows a same-named platform collection.
             current_type = scoped_type
             specific = scoped_specific
@@ -810,8 +891,7 @@ class BslTypeEngine:
             specific: frozenset[str] | None = frozenset({steps[1][1]})
             remaining = steps[2:]
         else:
-            current_type, specific = scope.get_full(base_name)
-            current_type = current_type or base_name
+            current_type, specific = base_name, None
             remaining = steps[1:]
 
         for kind, name in remaining:
@@ -828,7 +908,13 @@ class BslTypeEngine:
                 # a property, not a method) — the platform help doesn't
                 # distinguish them for chaining purposes, so neither do we.
                 key = f"{current_type.casefold()}.{name.casefold()}"
-                current_type = self._rtm.get(key, "")
+                result_type = self._rtm.get(key)
+                if result_type is not None:
+                    current_type = result_type
+                elif kind == "prop" and specific and member_resolver is not None:
+                    current_type, specific = member_resolver(current_type, specific, name)
+                else:
+                    current_type = ""
             else:
                 current_type = ""
             if not current_type:

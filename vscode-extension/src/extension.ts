@@ -24,6 +24,7 @@ import {
   FoldingRangeRequest,
   RevealOutputChannelOn,
   ServerOptions,
+  State,
   TransportKind,
 } from "vscode-languageclient/node";
 import {
@@ -262,6 +263,18 @@ async function startLanguageServer(
   const clientOptions = buildClientOptions(channel, context);
 
   client = new BslLanguageClient(LANGUAGE_CLIENT_ID, brand, serverOptions, clientOptions);
+  context.subscriptions.push(client.onDidChangeState(({ newState }) => {
+    if (extensionContext !== context || !statusBarItem) { return; }
+    if (newState === State.Running) {
+      statusBarItem.show();
+      void updateStatusBar();
+    } else {
+      statusBarItem.text = newState === State.Starting ? "$(loading~spin) BSL" : "$(warning) BSL";
+      statusBarItem.tooltip = newState === State.Starting
+        ? `${brand}: starting language server`
+        : `${brand}: language server stopped`;
+    }
+  }));
 
   try {
     logLine("Starting language client…");
@@ -288,7 +301,6 @@ async function startLanguageServer(
   if (extensionContext !== context) {
     return;
   }
-  void updateStatusBar();
   const interval = setInterval(updateStatusBar, 30_000);
   context.subscriptions.push({ dispose: () => clearInterval(interval) });
 }
@@ -654,7 +666,7 @@ async function reindexWorkspace(): Promise<void> {
   await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: `${msgPrefix(ctx)} Reindexing…`, cancellable: false },
     async () => {
-      if (!client) {
+      if (!client?.isRunning()) {
         await runCliIndex("LSP client not running");
         return;
       }
@@ -682,7 +694,10 @@ async function reindexCurrentFile(): Promise<void> {
   if (!ctx) { return; }
   const editor = vscode.window.activeTextEditor;
   if (!editor) { vscode.window.showWarningMessage("No active editor."); return; }
-  if (!client) { return; }
+  if (!client?.isRunning()) {
+    vscode.window.showWarningMessage(`${displayName(ctx)} is not running.`);
+    return;
+  }
   try {
     await client.sendRequest("bsl/reindexFile", { filePath: editor.document.uri.fsPath });
     vscode.window.showInformationMessage(
@@ -696,9 +711,9 @@ async function reindexCurrentFile(): Promise<void> {
 async function showStatus(): Promise<void> {
   const ctx = extensionContext;
   if (!ctx) { return; }
-  if (!client) { vscode.window.showWarningMessage(`${displayName(ctx)} is not running.`); return; }
+  if (!client?.isRunning()) { vscode.window.showWarningMessage(`${displayName(ctx)} is not running.`); return; }
   try {
-    const status = await client.sendRequest<BslStatus>("bsl/status", {});
+    const status = await requestStatus(client);
     const overrides = Object.entries(status.config_overrides ?? {})
       .map(([key, source]) => `${key} (${source})`).join(", ");
     const details = [
@@ -725,19 +740,44 @@ async function showStatus(): Promise<void> {
 // Status bar
 // ---------------------------------------------------------------------------
 
+async function requestStatus(active: LanguageClient): Promise<BslStatus> {
+  const cancellation = new vscode.CancellationTokenSource();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => {
+        cancellation.cancel();
+        reject(new Error("Language server status request timed out."));
+      }, 5000);
+    });
+    return await Promise.race([
+      active.sendRequest<BslStatus>("bsl/status", {}, cancellation.token),
+      deadline,
+    ]);
+  } finally {
+    clearTimeout(timeout);
+    cancellation.dispose();
+  }
+}
+
 async function updateStatusBar(): Promise<BslStatus | undefined> {
   const ctx = extensionContext;
-  if (!client || !statusBarItem || !ctx) { return; }
+  const active = client;
+  const item = statusBarItem;
+  if (!active?.isRunning() || !item || !ctx) { return; }
   try {
-    const status = await client.sendRequest<BslStatus>("bsl/status", {});
-    statusBarItem.text = status.indexing
+    const status = await requestStatus(active);
+    if (client !== active || statusBarItem !== item || !active.isRunning()) { return; }
+    item.text = status.indexing
       ? `$(sync~spin) BSL: ${status.symbol_count}`
       : `$(database) BSL: ${status.symbol_count}`;
-    statusBarItem.tooltip = `${displayName(ctx)}: ${formatStatusSummary(status)}`;
+    item.tooltip = `${displayName(ctx)}: ${formatStatusSummary(status)}`;
     return status;
   } catch {
-    statusBarItem.text = "$(warning) BSL";
-    statusBarItem.tooltip = `${displayName(ctx)}: server not responding`;
+    if (client === active && statusBarItem === item && active.isRunning()) {
+      item.text = "$(warning) BSL";
+      item.tooltip = `${displayName(ctx)}: server not responding`;
+    }
     return undefined;
   }
 }

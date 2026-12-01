@@ -2858,6 +2858,80 @@ class TestHandlerFunctions:
         labels = [i.label for i in result.items]
         assert "Сумма" in labels
 
+    def test_on_completion_uses_inferred_object_and_reference_types(self, tmp_path, monkeypatch):
+        from lsprotocol.types import CompletionParams, Position, TextDocumentIdentifier
+
+        from onec_hbk_bsl.indexer.metadata_parser import MetaMember, MetaObject
+        from onec_hbk_bsl.lsp.server import on_completion
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        ls.symbol_index.upsert_metadata(
+            [
+                MetaObject(
+                    "Организации",
+                    "Catalog",
+                    members=[
+                        MetaMember("ИНН", "attribute", "Организации", "Catalog", "xs:string"),
+                        MetaMember(
+                            "Владелец", "attribute", "Организации", "Catalog", "cfg:CatalogRef.Лица"
+                        ),
+                        MetaMember(
+                            "Товары.Количество",
+                            "ts_attribute",
+                            "Организации",
+                            "Catalog",
+                            "xs:decimal",
+                        ),
+                    ],
+                ),
+                MetaObject(
+                    "Организации",
+                    "Document",
+                    members=[
+                        MetaMember(
+                            "Посторонний", "attribute", "Организации", "Document", "xs:string"
+                        ),
+                    ],
+                ),
+                MetaObject(
+                    "Лица",
+                    "Catalog",
+                    members=[
+                        MetaMember("Фамилия", "attribute", "Лица", "Catalog", "xs:string"),
+                    ],
+                ),
+            ]
+        )
+        uri = (tmp_path / "Module.bsl").as_uri()
+        constructor = "Справочники.Организации.СоздатьЭлемент()"
+        function = (
+            f"Функция Получить()\n    Объект = {constructor};\n    Возврат Объект;\nКонецФункции\n"
+        )
+
+        def complete(source, line):
+            ls._docs[uri] = source
+            result = on_completion(
+                ls,
+                CompletionParams(
+                    TextDocumentIdentifier(uri),
+                    Position(line, len(source.splitlines()[line])),
+                ),
+            )
+            assert result is not None
+            return {item.label: item.detail for item in result.items}
+
+        fields = complete(f"Спр = {constructor};\nСпр.", 1)
+        assert "Строка" in fields["ИНН"]
+        assert "СправочникСсылка.Лица" in fields["Владелец"]
+        assert "Товары.Количество" not in fields
+        assert "Посторонний" not in fields
+        assert set(complete(f"Спр = {constructor};\nСпр.Владелец.Фа", 1)) == {"Фамилия"}
+        assert set(complete("Спр = Получить();\nСпр.ИН\n" + function, 1)) == {"ИНН"}
+        assert set(complete(function + "Получить().ИН", 4)) == {"ИНН"}
+        assert set(complete(f"Спр = {constructor}; Спр.ИН", 0)) == {"ИНН"}
+        assert set(complete(f"Спр = {constructor};\nСпр.ИН\nСпр = Новый Запрос;", 1)) == {"ИНН"}
+        assert "ИНН" not in complete(f"Спр = {constructor};\nСпр = Произвольный();\nСпр.ИН", 2)
+
     def test_query_metadata_completion_uses_resolved_kind(self, tmp_path, monkeypatch) -> None:
         from unittest.mock import MagicMock
 
