@@ -273,11 +273,18 @@ class BslFormatter:
         insert_spaces = self._default_insert_spaces(insert_spaces)
         if content.startswith("\ufeff"):
             content = content[1:]
-        return _format_bslls_token_stream(
+        formatted = _format_bslls_token_stream(
             content,
             indent_size=indent_size,
             insert_spaces=insert_spaces,
         )
+        if not formatted:
+            return ""
+        newline = content.find("\n")
+        formatted += "\n"
+        if newline > 0 and content[newline - 1] == "\r":
+            return formatted.replace("\n", "\r\n")
+        return formatted
 
     def format_range(
         self,

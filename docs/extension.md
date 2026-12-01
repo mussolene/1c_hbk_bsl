@@ -106,6 +106,8 @@ Form.xml** записывает проверенный результат. От�
 Отступы при форматировании в VS Code задаёт редактор через `editor.tabSize`
 и `editor.insertSpaces`. Для одинакового форматирования в CLI и редакторе
 согласуйте эти значения с `indent-size` и `insert-spaces` в TOML.
+При форматировании всего документа форматтер оставляет один завершающий
+перевод строки после последней строки кода, сохраняя стиль LF или CRLF.
 
 Сообщение в панели Problems содержит конкретную причину срабатывания, например
 имя устаревшего метода и рекомендуемую замену. Повторения с одинаковыми кодом и
@@ -249,6 +251,8 @@ server through `BSL_*` variables, which take precedence over TOML.
 VS Code supplies `editor.tabSize` and `editor.insertSpaces` when formatting.
 Match them with TOML's `indent-size` and `insert-spaces` for consistent
 formatting across the CLI and editor.
+Whole-document formatting leaves one final line ending after the last line
+of code and preserves the existing LF or CRLF style.
 
 After changing the server path or diagnostic settings, run
 `Developer: Reload Window`.

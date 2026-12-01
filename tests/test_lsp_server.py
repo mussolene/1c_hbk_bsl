@@ -2956,13 +2956,28 @@ class TestFormatting:
         from onec_hbk_bsl.lsp.server import on_formatting
 
         ls = self._make_server(tmp_path, monkeypatch)
-        code = "Процедура Тест()\nКонецПроцедуры"
+        code = "Процедура Тест()\nКонецПроцедуры\n"
         ls._docs["file:///test.bsl"] = code
         params = MagicMock()
         params.text_document.uri = "file:///test.bsl"
         params.options.tab_size = 4
         result = on_formatting(ls, params)
         assert result == []
+
+    def test_formatting_inserts_newline_at_exact_eof(self, tmp_path, monkeypatch) -> None:
+        from unittest.mock import MagicMock
+
+        from lsprotocol.types import Position, Range, TextEdit
+
+        from onec_hbk_bsl.lsp.server import on_formatting
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        params = MagicMock()
+        params.text_document.uri = "file:///test.bsl"
+        ls._docs[params.text_document.uri] = "А = 1;\r\n// 😀"
+        params.options.tab_size = 4
+        end = Position(line=1, character=5)
+        assert on_formatting(ls, params) == [TextEdit(Range(start=end, end=end), "\r\n")]
 
     def test_format_on_save_recovers_multiline_query_string_indent(
         self, tmp_path, monkeypatch
@@ -3003,7 +3018,7 @@ class TestFormatting:
         assert "\n\t\t|\t\tКОГДА" in result[0].new_text
         assert "\n\t\tВычисляемоеПоле =" not in result[0].new_text
         assert "\n\tВычисляемоеПоле =" in result[0].new_text
-        assert result[0].new_text.endswith("КонецПроцедуры")
+        assert result[0].new_text.endswith("КонецПроцедуры\n")
 
     def test_range_formatting(self, tmp_path, monkeypatch) -> None:
         from unittest.mock import MagicMock

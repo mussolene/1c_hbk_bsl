@@ -352,15 +352,16 @@ class TestBlankLines:
         result = f.format(code)
         assert "А = 1;\n\n\nБ = 2;" in result
 
-    def test_trailing_newline(self) -> None:
-        f = BslFormatter()
-        result = f.format("А = 1;")
-        assert not result.endswith("\n")
+    @pytest.mark.parametrize("ending", ["", "\n", "\n\n\n", "\n \t\n"])
+    def test_single_trailing_newline(self, ending: str) -> None:
+        assert BslFormatter().format("А = 1;" + ending) == "А = 1;\n"
 
-    def test_single_trailing_newline(self) -> None:
-        f = BslFormatter()
-        result = f.format("А = 1;\n\n\n")
-        assert not result.endswith("\n")
+    def test_trailing_newline_preserves_crlf(self) -> None:
+        assert BslFormatter().format("А=1;\r\nБ=2;") == "А = 1;\r\nБ = 2;\r\n"
+
+    @pytest.mark.parametrize("source", ["", " \t\n\n"])
+    def test_empty_document_stays_empty(self, source: str) -> None:
+        assert BslFormatter().format(source) == ""
 
 
 class TestFormatRange:
@@ -401,7 +402,7 @@ class TestFormatRange:
             '\tВычисляемоеПоле.ПутьКДанным = "ОбработкаПриглашений";\n'
             "\tВычисляемоеПоле.Выражение = ВыражениеПоля;\n"
             "\t\n"
-            "КонецПроцедуры"
+            "КонецПроцедуры\n"
         )
 
     def test_range_formats_subset(self) -> None:

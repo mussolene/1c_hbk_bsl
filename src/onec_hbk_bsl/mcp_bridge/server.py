@@ -1158,7 +1158,8 @@ def create_mcp_app(
         """
         path = resolve_path(file_path, workspace_root=workspace_root)
         try:
-            original = Path(path).read_text(encoding="utf-8")
+            with Path(path).open(encoding="utf-8", newline="") as source:
+                original = source.read()
         except OSError as exc:
             return {"error": str(exc), "file_path": path}
 
@@ -1182,7 +1183,7 @@ def create_mcp_app(
 
         if write and changed:
             try:
-                Path(path).write_text(formatted, encoding="utf-8")
+                Path(path).write_text(formatted, encoding="utf-8", newline="")
                 result["written"] = True
             except OSError as exc:
                 result["write_error"] = str(exc)

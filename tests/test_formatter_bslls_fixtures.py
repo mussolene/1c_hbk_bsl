@@ -31,21 +31,25 @@ def test_bslls_keyword_fixture_parity(
     indent_size: int,
 ) -> None:
     formatter = BslFormatter()
-    assert formatter.format(
-        _fixture(source_name), indent_size=indent_size, insert_spaces=True
-    ) == _fixture(expected_name)
+    assert (
+        formatter.format(_fixture(source_name), indent_size=indent_size, insert_spaces=True)
+        == _fixture(expected_name).rstrip("\n") + "\n"
+    )
 
 
 def test_bslls_unary_minus_fixture_parity() -> None:
     formatter = BslFormatter()
-    assert formatter.format("Возврат-1>-2", indent_size=4, insert_spaces=True) == "Возврат -1 > -2"
+    assert (
+        formatter.format("Возврат-1>-2", indent_size=4, insert_spaces=True) == "Возврат -1 > -2\n"
+    )
 
 
 @pytest.mark.external_bslls
 def test_bslls_general_fixture_parity() -> None:
     formatter = BslFormatter()
-    assert formatter.format(_fixture("format.bsl"), indent_size=4, insert_spaces=True) == _fixture(
-        "format_formatted.bsl"
+    assert (
+        formatter.format(_fixture("format.bsl"), indent_size=4, insert_spaces=True)
+        == _fixture("format_formatted.bsl").rstrip("\n") + "\n"
     )
 
 
@@ -65,9 +69,10 @@ def test_bslls_range_fixture_parity() -> None:
 @pytest.mark.external_bslls
 def test_bslls_fluent_fixture_parity() -> None:
     formatter = BslFormatter()
-    assert formatter.format(
-        _fixture("formatFluent.bsl"), indent_size=2, insert_spaces=True
-    ) == _fixture("format_formattedFluent.bsl")
+    assert (
+        formatter.format(_fixture("formatFluent.bsl"), indent_size=2, insert_spaces=True)
+        == _fixture("format_formattedFluent.bsl").rstrip("\n") + "\n"
+    )
 
 
 @pytest.mark.parametrize(
@@ -149,4 +154,4 @@ def test_bslls_fluent_fixture_parity() -> None:
 )
 def test_bslls_large_file_gap_repro_cases(source: str, expected: str) -> None:
     formatter = BslFormatter()
-    assert formatter.format(source) == expected
+    assert formatter.format(source) == expected + "\n"

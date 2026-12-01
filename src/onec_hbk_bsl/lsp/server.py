@@ -3880,6 +3880,14 @@ def on_code_lens(ls: BslLanguageServer, params: CodeLensParams) -> list[CodeLens
 # ---------------------------------------------------------------------------
 
 
+def _document_formatting_edit(content: str, formatted: str) -> TextEdit:
+    lines = _re.split(r"\r\n|\r|\n", content)
+    end = Position(line=len(lines) - 1, character=utf16_len(lines[-1]))
+    if formatted.startswith(content) and formatted[len(content) :] in {"\n", "\r\n"}:
+        return TextEdit(range=Range(start=end, end=end), new_text=formatted[len(content) :])
+    return TextEdit(range=Range(start=Position(line=0, character=0), end=end), new_text=formatted)
+
+
 @server.feature(TEXT_DOCUMENT_FORMATTING)
 def on_formatting(ls: BslLanguageServer, params: DocumentFormattingParams) -> list[TextEdit] | None:
     """Format the entire document."""
@@ -3899,16 +3907,7 @@ def on_formatting(ls: BslLanguageServer, params: DocumentFormattingParams) -> li
         return None
     if formatted == content:
         return []
-    lines = content.splitlines()
-    return [
-        TextEdit(
-            range=Range(
-                start=Position(line=0, character=0),
-                end=Position(line=len(lines), character=0),
-            ),
-            new_text=formatted,
-        )
-    ]
+    return [_document_formatting_edit(content, formatted)]
 
 
 @server.feature(TEXT_DOCUMENT_RANGE_FORMATTING)
@@ -4915,17 +4914,7 @@ def on_code_action(ls: BslLanguageServer, params: CodeActionParams) -> list[Code
                         title="Переформатировать документ",
                         kind=CodeActionKind.SourceFixAll,
                         edit=WorkspaceEdit(
-                            changes={
-                                uri: [
-                                    TextEdit(
-                                        range=Range(
-                                            start=Position(line=0, character=0),
-                                            end=Position(line=len(doc_lines), character=0),
-                                        ),
-                                        new_text=formatted,
-                                    )
-                                ]
-                            }
+                            changes={uri: [_document_formatting_edit(content, formatted)]}
                         ),
                     )
                 )

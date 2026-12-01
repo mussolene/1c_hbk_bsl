@@ -215,7 +215,8 @@ def _run_format(
 
     for path in files:
         try:
-            original = path.read_text(encoding="utf-8")
+            with path.open(encoding="utf-8", newline="") as source:
+                original = source.read()
             formatted = default_formatter.format(
                 original,
                 indent_size=resolved.indent_size,
@@ -228,7 +229,7 @@ def _run_format(
             continue
         changed.append(path)
         if not check:
-            path.write_text(formatted, encoding="utf-8")
+            path.write_text(formatted, encoding="utf-8", newline="")
 
     for path in changed:
         action = "would format" if check else "formatted"

@@ -935,16 +935,16 @@ class TestBslFormat:
 
     def test_format_write(self, tmp_path) -> None:
         f = tmp_path / "mod.bsl"
-        f.write_text("процедура Тест()\nконецпроцедуры\n", encoding="utf-8")
+        f.write_bytes("процедура Тест()\r\nконецпроцедуры".encode())
         app = _make_app(tmp_path)
         tools = _tool_fns(app)
         result = tools["bsl_format"].fn(file_path=str(f), write=True)
         assert result["written"] is True
-        assert "Процедура" in f.read_text(encoding="utf-8")
+        assert f.read_bytes().decode() == "Процедура Тест()\r\nКонецПроцедуры\r\n"
 
     def test_format_already_formatted(self, tmp_path) -> None:
         f = tmp_path / "mod.bsl"
-        f.write_text("Процедура Тест()\nКонецПроцедуры", encoding="utf-8")
+        f.write_text("Процедура Тест()\nКонецПроцедуры\n", encoding="utf-8")
         app = _make_app(tmp_path)
         tools = _tool_fns(app)
         result = tools["bsl_format"].fn(file_path=str(f), write=False)
