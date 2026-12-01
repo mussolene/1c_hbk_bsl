@@ -122,6 +122,20 @@
         "command": "onecHbkBsl.compareMetadataXml",
         "title": "Сравнить XML метаданных 1С",
         "icon": "$(diff)"
+      },
+      {
+        "command": "onecHbkBsl.mergeMetadataBranch",
+        "title": "HBK: Объединить ветку с правилами 1С"
+      },
+      {
+        "command": "onecHbkBsl.enableMetadataMergeDriver",
+        "title": "Включить драйвер слияния XML 1С",
+        "category": "1C HBK BSL"
+      },
+      {
+        "command": "onecHbkBsl.disableMetadataMergeDriver",
+        "title": "Отключить драйвер слияния XML 1С",
+        "category": "1C HBK BSL"
       }
     ],
     "views": {
@@ -142,6 +156,9 @@
     ],
     "menus": {
       "commandPalette": [
+        { "command": "onecHbkBsl.mergeMetadataBranch", "when": "onecHbkBsl.hasConfigurations && isWorkspaceTrusted" },
+        { "command": "onecHbkBsl.enableMetadataMergeDriver", "when": "onecHbkBsl.hasConfigurations && isWorkspaceTrusted" },
+        { "command": "onecHbkBsl.disableMetadataMergeDriver", "when": "onecHbkBsl.hasConfigurations && isWorkspaceTrusted" },
         {
           "command": "onecHbkBsl.refreshConfigurationTree",
           "when": "onecHbkBsl.hasConfigurations"

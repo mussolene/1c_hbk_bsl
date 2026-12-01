@@ -1,14 +1,15 @@
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
-import { comparisonKind, externalMetadataFiles, isDataCompositionSchema, planManagedForm, planMetadataXml, type FormMergeMode, type FormMergePlan } from "./managedFormMerge";
+import { comparisonKind, isDataCompositionSchema, planManagedForm, planMetadataXml, type FormMergeMode, type FormMergePlan } from "./managedFormMerge";
+import { mergeDriverName, mergeDriverSetting, metadataMergeAttributes, metadataMergePatterns } from "./metadataMergeAttributes";
 
 const run = promisify(execFile);
-const driverName = "onec-hbk-xml";
 export const compositionTemplates = "**/Templates/*/Ext/Template.xml";
 const mergeModes: Record<FormMergeMode, string> = {
   "merge-main": "Объединить с приоритетом основной",
@@ -37,16 +38,23 @@ async function compositionTemplate(file: string): Promise<boolean> {
   }
 }
 
-export async function protectMetadataMerges(
-  roots: readonly vscode.Uri[], driverPath: string, logError: (message: string) => void,
-): Promise<void> {
-  if (!roots.length) return;
-  if (!existsSync(driverPath)) {
-    logError("В составе HBK отсутствует драйвер слияния XML для Git.");
-    return;
+interface MergeRepository {
+  top: string;
+  attributes: string;
+  roots: Map<string, vscode.Uri>;
+}
+
+async function gitValue(cwd: string, ...args: string[]): Promise<string | undefined> {
+  try {
+    return (await git(cwd, "config", ...args)).replace(/\r?\n$/, "");
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 1) throw error;
+    return undefined;
   }
-  const repositories = new Map<string, { top: string; blocks: Map<string, string[]> }>();
-  const escapeGlob = (name: string): string => name.split(path.sep).join("/").replace(/[\\*?[\]]/g, "\\$&");
+}
+
+async function mergeRepositories(roots: readonly vscode.Uri[], logError: (message: string) => void): Promise<MergeRepository[]> {
+  const repositories = new Map<string, MergeRepository>();
   for (const root of roots.filter(({ scheme }) => scheme === "file")) {
     try {
       const [top, attributes] = (await git(root.fsPath, "rev-parse", "--path-format=absolute", "--show-toplevel",
@@ -54,85 +62,211 @@ export async function protectMetadataMerges(
       if (!top || !attributes || !path.isAbsolute(attributes)) continue;
       const relative = path.relative(realpathSync(top), realpathSync(root.fsPath));
       if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep)) continue;
-      const current = repositories.get(attributes) ?? { top, blocks: new Map<string, string[]>() };
-      const prefix = relative ? `/${escapeGlob(relative)}` : "";
-      const patterns = [relative ? `${prefix}/**/Ext/Form.xml` : "**/Ext/Form.xml",
-        `${prefix}/Configuration.xml`, `${prefix}/Subsystems/*.xml`, `${prefix}/Subsystems/**/Subsystems/*.xml`,
-        `${prefix}/Roles/*/Ext/Rights.xml`, ...Object.keys(externalMetadataFiles).map((file) =>
-          file === "Content.xml" ? `${prefix}/ExchangePlans/*/Ext/${file}`
-            : file === "Schedule.xml" ? `${prefix}/ScheduledJobs/*/Ext/${file}`
-            : `${prefix}/**/Ext/${file}`)];
-      const templates = await vscode.workspace.findFiles(new vscode.RelativePattern(root, compositionTemplates), null);
-      for (let index = 0; index < templates.length; index += 24) {
-        const batch = await Promise.all(templates.slice(index, index + 24).map(async (uri) => {
-          const matches = await compositionTemplate(uri.fsPath).catch((error: NodeJS.ErrnoException) => {
-            if (error.code === "ENOENT") return false;
-            throw error;
-          });
-          return matches ? path.join(relative, path.relative(root.fsPath, uri.fsPath)) : null;
-        }));
-        patterns.push(...batch.filter((file): file is string => !!file).map((file) => `/${escapeGlob(file)}`));
-      }
-      current.blocks.set(`# 1C HBK BSL merge driver ${JSON.stringify(prefix)}`, patterns.sort().map((pattern) =>
-        `${JSON.stringify(pattern)} merge=${driverName}`));
-      repositories.set(attributes, current);
+      const repository = repositories.get(attributes) ?? { top, attributes, roots: new Map<string, vscode.Uri>() };
+      repository.roots.set(relative, root);
+      repositories.set(attributes, repository);
     } catch (error) {
       if ((error as { code?: unknown }).code !== 128) logError(String(error));
     }
   }
+  return [...repositories.values()];
+}
+
+async function mergeRules(repository: MergeRepository): Promise<Map<string, string[]>> {
+  const rules = new Map<string, string[]>();
+  const escapeGlob = (name: string): string => name.split(path.sep).join("/").replace(/[\\*?[\]]/g, "\\$&");
+  for (const [relative, root] of repository.roots) {
+    const prefix = relative ? `/${escapeGlob(relative)}` : "";
+    const patterns = metadataMergePatterns(prefix);
+    const templates = await vscode.workspace.findFiles(new vscode.RelativePattern(root, compositionTemplates), null);
+    for (let index = 0; index < templates.length; index += 24) {
+      const batch = await Promise.all(templates.slice(index, index + 24).map(async (uri) => {
+        const matches = await compositionTemplate(uri.fsPath).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return false;
+          throw error;
+        });
+        return matches ? path.join(relative, path.relative(root.fsPath, uri.fsPath)) : null;
+      }));
+      patterns.push(...batch.filter((file): file is string => !!file).map((file) => `/${escapeGlob(file)}`));
+    }
+    rules.set(prefix, patterns.sort());
+  }
+  return rules;
+}
+
+function driverOptions(driverPath: string): [string, string][] {
+  if (!existsSync(driverPath)) throw new Error("В составе HBK отсутствует драйвер слияния XML для Git.");
   const quote = (arg: string): string => "'" + arg.split(path.sep).join("/").replace(/'/g, "'\\''").replace(/%/g, "%%") + "'";
   const command = `ELECTRON_RUN_AS_NODE=1 ${quote(process.execPath)} ${quote(driverPath)} %O %A %B %P`;
-  for (const [attributes, { top, blocks }] of repositories) {
-    const lock = attributes + ".lock";
+  return [[`merge.${mergeDriverName}.driver`, command], [`merge.${mergeDriverName}.recursive`, "binary"]];
+}
+
+async function configureMergeDriver(repository: MergeRepository, driverPath: string): Promise<void> {
+  const { top, attributes } = repository;
+  const enabled = await gitValue(top, "--local", "--bool", "--get", mergeDriverSetting) === "true";
+  const rules = enabled ? await mergeRules(repository) : undefined;
+  const lock = attributes + ".lock";
+  // A fresh clone with no consent can be left completely untouched.
+  if (!rules && !existsSync(attributes)) {
+    await removeDriverOptions(top);
+    return;
+  }
+  await mkdir(path.dirname(attributes), { recursive: true });
+  const handle = await open(lock, "wx");
+  let replaced = false;
+  try {
+    let changed = false;
     try {
-      await mkdir(path.dirname(attributes), { recursive: true });
-      const handle = await open(lock, "wx");
-      let replaced = false;
-      try {
-        try {
-          const existing = await lstat(attributes).catch((error: NodeJS.ErrnoException) => {
-            if (error.code === "ENOENT") return undefined;
-            throw error;
-          });
-          if (existing && !existing.isFile()) throw new Error("info/attributes должен быть обычным файлом.");
-          const original = existing ? await readFile(attributes, "utf8") : "";
-          const newline = original.includes("\r\n") ? "\r\n" : "\n";
-          let current = original;
-          for (const [marker, rules] of blocks) {
-            const begin = marker + newline;
-            const end = marker + " end";
-            const block = [marker, ...rules, end, ""].join(newline);
-            const position = current.indexOf(newline + begin);
-            const start = current.startsWith(begin) ? 0 : position < 0 ? -1 : position + newline.length;
-            if (start < 0) {
-              current += (current && !current.endsWith("\n") ? newline : "") + block;
-              continue;
-            }
-            const finish = current.indexOf(newline + end, start + begin.length - newline.length);
-            if (finish < 0) throw new Error("Блок настроек Git для HBK повреждён.");
-            const after = finish + newline.length + end.length;
-            current = current.slice(0, start) + block + current.slice(after).replace(/^\r?\n/, "");
+      const existing = await lstat(attributes).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (existing && !existing.isFile()) throw new Error("info/attributes должен быть обычным файлом.");
+      const original = existing ? await readFile(attributes, "utf8") : "";
+      const current = metadataMergeAttributes(original, rules);
+      if (rules) {
+        for (const [key, value] of driverOptions(driverPath)) {
+          if (await gitValue(top, "--local", "--get-all", key) !== value) {
+            await git(top, "config", "--local", "--replace-all", key, value);
           }
-          for (const [key, value] of [[`merge.${driverName}.driver`, command], [`merge.${driverName}.recursive`, "binary"]]) {
-            const configured = await git(top, "config", "--local", "--get-all", key).catch((error: { code?: unknown }) => {
-              if (error.code === 1) return "";
-              throw error;
-            });
-            if (configured !== value + "\n") await git(top, "config", "--local", "--replace-all", key, value);
-          }
-          if (current === original) continue;
-          if (existing) await handle.chmod(existing.mode & 0o777);
-          await handle.writeFile(current, "utf8");
-        } finally {
-          await handle.close();
         }
-        await rename(lock, attributes);
-        replaced = true;
-      } finally {
-        if (!replaced) await unlink(lock);
       }
+      changed = current !== original;
+      if (changed) {
+        if (existing) await handle.chmod(existing.mode & 0o777);
+        await handle.writeFile(current, "utf8");
+      }
+    } finally {
+      await handle.close();
+    }
+    if (changed) {
+      await rename(lock, attributes);
+      replaced = true;
+    }
+    if (!rules) await removeDriverOptions(top);
+  } finally {
+    if (!replaced) await unlink(lock);
+  }
+}
+
+async function removeDriverOptions(top: string): Promise<void> {
+  for (const key of [`merge.${mergeDriverName}.driver`, `merge.${mergeDriverName}.recursive`]) {
+    await git(top, "config", "--local", "--unset-all", key).catch((error: { code?: unknown }) => {
+      if (error.code !== 5) throw error;
+    });
+  }
+}
+
+export async function protectMetadataMerges(
+  roots: readonly vscode.Uri[], driverPath: string, logError: (message: string) => void,
+): Promise<void> {
+  for (const repository of await mergeRepositories(roots, logError)) {
+    try {
+      await configureMergeDriver(repository, driverPath);
     } catch (error) {
-      logError(`Не удалось настроить защиту XML метаданных в ${attributes}: ${String(error)}`);
+      logError(`Не удалось настроить драйвер XML в ${repository.top}: ${String(error)}`);
+    }
+  }
+}
+
+async function selectMergeRepository(
+  roots: readonly vscode.Uri[], logError: (message: string) => void,
+): Promise<MergeRepository | undefined> {
+  const repositories = await mergeRepositories(roots, logError);
+  const items = repositories.map((repository) => ({ label: path.basename(repository.top), description: repository.top, repository }));
+  if (!items.length) {
+    void vscode.window.showInformationMessage("Откройте папку Git с иерархической выгрузкой 1С.");
+    return;
+  }
+  const selected = items.length === 1 ? items[0] : await vscode.window.showQuickPick(items, { placeHolder: "Выберите клон с выгрузкой 1С" });
+  return selected?.repository;
+}
+
+async function setMergeDriverPreference(repository: MergeRepository, driverPath: string, enabled: boolean): Promise<void> {
+  if (enabled && !existsSync(driverPath)) throw new Error("В составе HBK отсутствует драйвер слияния XML для Git.");
+  await git(repository.top, "config", "--local", "--replace-all", mergeDriverSetting, String(enabled));
+  await configureMergeDriver(repository, driverPath);
+}
+
+export async function changeMetadataMergeDriver(
+  roots: readonly vscode.Uri[], driverPath: string, enabled: boolean, logError: (message: string) => void,
+): Promise<void> {
+  if (!vscode.workspace.isTrusted) return;
+  const repository = await selectMergeRepository(roots, logError);
+  if (!repository) return;
+  try {
+    await setMergeDriverPreference(repository, driverPath, enabled);
+    const clone = path.basename(repository.top);
+    void vscode.window.showInformationMessage(enabled
+      ? `Драйвер слияния XML 1С включён для клона ${clone}.`
+      : `Драйвер слияния XML 1С отключён для клона ${clone}.`);
+  } catch (error) {
+    logError(String(error));
+    void vscode.window.showErrorMessage("Не удалось изменить настройку драйвера слияния XML 1С. Подробности в канале HBK.");
+  }
+}
+
+export async function mergeMetadataBranch(
+  context: vscode.ExtensionContext, roots: readonly vscode.Uri[], logError: (message: string) => void,
+): Promise<void> {
+  if (!vscode.workspace.isTrusted) return;
+  const repository = await selectMergeRepository(roots, logError);
+  if (!repository) return;
+
+  try {
+    const { top } = repository;
+    const raw = await git(top, "for-each-ref", "--format=%(refname)%09%(symref)", "refs/heads", "refs/remotes");
+    const refs = raw.trimEnd().split(/\r?\n/).flatMap((line) => {
+      const [ref, symbolic] = line.split("\t");
+      return ref && !symbolic ? [{ label: ref.replace(/^refs\/(heads|remotes)\//, ""), ref }] : [];
+    });
+    const branch = await vscode.window.showQuickPick(refs, { placeHolder: "Выберите ветку, которую нужно объединить с текущей" });
+    if (!branch) return;
+    const once = "Только сейчас";
+    const always = "Для этого клона";
+    const help = "Документация";
+    const choice = await vscode.window.showInformationMessage(
+      `Использовать структурное слияние XML 1С для ветки ${branch.label}?`, { modal: true },
+      { title: once }, { title: always }, { title: help }, { title: "Отмена", isCloseAffordance: true });
+    const mode = choice?.title;
+    if (mode === help) {
+      await vscode.commands.executeCommand("markdown.showPreview", vscode.Uri.joinPath(context.extensionUri, "README.md")
+        .with({ fragment: "настройка-драйвера-слияния-git" }));
+      return;
+    }
+    if (mode !== once && mode !== always) return;
+
+    const driverPath = vscode.Uri.joinPath(context.extensionUri, "out", "xml-merge-driver.js").fsPath;
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Слияние ветки с правилами 1С" }, async () => {
+      if (mode === always) {
+        await setMergeDriverPreference(repository, driverPath, true);
+        await git(top, "merge", "--no-edit", "--", branch.ref);
+      } else {
+        const options = driverOptions(driverPath);
+        const defaultAttributes = path.join(process.env.XDG_CONFIG_HOME || path.join(process.env.HOME || homedir(), ".config"), "git", "attributes");
+        const inherited = await gitValue(top, "--path", "--get", "core.attributesFile") ?? defaultAttributes;
+        const contents = await readFile(path.resolve(top, inherited), "utf8").catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return "";
+          throw error;
+        });
+        const scratch = await mkdtemp(path.join(tmpdir(), "hbk-merge-"));
+        try {
+          const attributes = path.join(scratch, "attributes");
+          await writeFile(attributes, metadataMergeAttributes(contents, await mergeRules(repository)), "utf8");
+          options.push(["core.attributesFile", attributes]);
+          await git(top, ...options.flatMap(([key, value]) => ["-c", `${key}=${value}`]), "merge", "--no-edit", "--", branch.ref);
+        } finally {
+          await rm(scratch, { recursive: true, force: true });
+        }
+      }
+    });
+    void vscode.window.showInformationMessage("Слияние ветки завершено.");
+  } catch (error) {
+    if ((await git(repository.top, "ls-files", "-u").catch(() => "")).trim()) {
+      void vscode.window.showWarningMessage("В слиянии остались конфликты. Откройте их в разделе контроля версий.");
+    } else {
+      logError(String(error));
+      void vscode.window.showErrorMessage("Git не завершил слияние. Подробности в канале HBK.");
     }
   }
 }

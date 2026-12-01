@@ -59,8 +59,8 @@ Form.xml** записывает проверенный результат. От�
 в Git делается отдельно. Для перехода в стандартный редактор используйте
 кнопку **Merge Editor VS Code**.
 
-После открытия доверенной выгрузки Git использует локальный драйвер HBK
-для `Ext/Form.xml`. Он проверяет структуру и ID перед записью результата.
+Если для клона подключён драйвер HBK, Git использует его для
+`Ext/Form.xml`. Он проверяет структуру и ID перед записью результата.
 Неоднозначные изменения остаются в списке конфликтов Git.
 
 ### Сравнение и объединение XML конфигурации и подсистем
@@ -128,14 +128,43 @@ HBK группирует изменения по объекту и операц�
 
 ### Драйвер слияния Git
 
-Откройте доверенную выгрузку в VS Code один раз для настройки клона.
-HBK регистрирует `onec-hbk-xml` в локальной конфигурации Git и привязывает
-его к поддерживаемым файлам через `info/attributes`. Табличные
-`Template.xml` сохраняют свои правила Git. При обычном `git merge` драйвер
-записывает однозначный результат сам. При конфликте или ошибке структуры
-Git сохраняет версии для сравнения в HBK или **Merge Editor VS Code**.
-Драйвер запускается и при закрытом окне VS Code. Ему нужны установленные
-VS Code и HBK.
+В доверенной выгрузке с `Configuration.xml` откройте команду
+**HBK: Объединить ветку с правилами 1С**, выберите ветку и режим.
+
+- **Только сейчас** включает драйвер на один вызов Git. Правила из
+  `.gitattributes` и `info/attributes` сохраняют приоритет.
+- **Для этого клона** регистрирует `onec-hbk-xml` в локальной конфигурации
+  Git и привязывает его к поддерживаемым файлам через `info/attributes`.
+  Последующие вызовы `git merge` используют драйвер и при закрытом окне
+  VS Code. Ему нужны установленные VS Code и HBK.
+- **Отмена** закрывает диалог до запуска слияния и сохраняет текущие настройки клона.
+
+Драйвер записывает однозначный результат. При конфликте или ошибке структуры
+Git сохраняет версии для редакторов слияния HBK и VS Code.
+
+Из палитры команд VS Code выберите **1C HBK BSL: Включить драйвер слияния XML 1С**
+или **1C HBK BSL: Отключить драйвер слияния XML 1С**. Настройка выбранного
+клона применяется сразу.
+
+Чтобы отключить постоянный режим через терминал, выполните:
+
+```sh
+git config --local onec-hbk.xmlMergeDriver false
+```
+
+Затем запустите **Обновить дерево конфигураций** или заново откройте
+доверенную выгрузку. HBK удалит свои локальные правила и регистрацию
+драйвера. Другие правила Git сохранятся. Для повторного включения используйте
+команду включения или выберите **Для этого клона** при следующем слиянии.
+
+Для ручной очистки при закрытом VS Code узнайте путь командой
+`git rev-parse --git-path info/attributes`. Удалите блоки между парными
+комментариями `# 1C HBK BSL merge driver …` и `# 1C HBK BSL merge driver … end`.
+Если есть правила старой версии под `# 1C HBK BSL metadata merging`, удалите
+сгенерированные строки `-merge` в этом блоке. Затем удалите локальные
+ключи `merge.onec-hbk-xml.driver` и `merge.onec-hbk-xml.recursive`
+командой `git config --local --unset-all <ключ>`. Флаг `false` сохранит
+выбор при следующем открытии выгрузки.
 
 ## Рекомендуемые настройки
 
@@ -276,8 +305,8 @@ from both sides and uses the selected priority for conflicting edits.
 resolved separately in Git. **Merge Editor VS Code** opens the standard
 merge editor.
 
-When HBK detects a Designer export in a trusted repository, it registers a
-local Git driver for `Ext/Form.xml`. The driver checks structure and IDs
+When the HBK driver is enabled for the clone, Git uses it for
+`Ext/Form.xml`. The driver checks structure and IDs
 and leaves ambiguous changes as Git conflicts.
 
 ### Comparing and merging configuration and subsystem XML
@@ -321,11 +350,15 @@ For `Template.xml` with a `DataCompositionSchema` root, HBK matches
 parameters and settings variants by name. Divergent edits to the same
 query require review under its data set.
 
-Open each trusted export once to register the local `onec-hbk-xml` driver
-and its `info/attributes` rules. Spreadsheet templates keep their existing
-Git rules. A regular `git merge` applies unambiguous results. Conflicts can
-be reopened in HBK or the standard merge editor. The driver can run with
-VS Code closed while VS Code and HBK remain installed.
+In a trusted Designer export, use **HBK: Объединить ветку с правилами 1С**
+to choose a branch and enable the driver once or for the local clone.
+**Отмена** closes the dialog before the merge starts.
+The per-clone mode also applies to ordinary terminal `git merge` with
+VS Code closed while VS Code and HBK remain installed. To disable it,
+use **1C HBK BSL: Отключить драйвер слияния XML 1С** in the Command Palette,
+or run `git config --local onec-hbk.xmlMergeDriver false` and refresh the
+configuration tree. Use **1C HBK BSL: Включить драйвер слияния XML 1С** to
+enable it again. HBK preserves your other Git settings.
 
 ## Recommended settings
 

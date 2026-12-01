@@ -50,6 +50,26 @@
 
 [Открыть каталог правил](diagnostic-rules.md){ .md-button }
 
+## Как включить или отключить драйвер слияния Git
+
+В доверенной выгрузке 1С откройте палитру команд VS Code и выберите
+**1C HBK BSL: Включить драйвер слияния XML 1С** или
+**1C HBK BSL: Отключить драйвер слияния XML 1С**. Команда сразу применит
+настройку к выбранному клону.
+
+Чтобы отключить постоянный режим через терминал, выполните в репозитории:
+
+```bash
+git config --local onec-hbk.xmlMergeDriver false
+```
+
+В VS Code запустите **1C HBK BSL: Обновить дерево конфигураций** или
+переоткройте папку репозитория. HBK удалит свои правила слияния и сохранит
+остальные настройки Git. Режим **Только сейчас** завершается сам после
+одного слияния.
+
+[Руководство по расширению](extension.md)
+
 </div>
 
 <div class="doc-lang doc-lang-en" markdown="1">
@@ -101,5 +121,24 @@ Quality tooling and editor support for the 1C:Enterprise built-in language
     ```
 
 [Browse diagnostic rules](diagnostic-rules.md){ .md-button }
+
+## Enable or disable the Git merge driver
+
+In a trusted 1C export, open the VS Code Command Palette and choose
+**1C HBK BSL: Включить драйвер слияния XML 1С** to enable the driver or
+**1C HBK BSL: Отключить драйвер слияния XML 1С** to disable it for the clone.
+The change takes effect immediately.
+
+To disable the driver from a terminal, run this command in the repository:
+
+```bash
+git config --local onec-hbk.xmlMergeDriver false
+```
+
+In VS Code, run **1C HBK BSL: Обновить дерево конфигураций** or reopen the
+repository folder. HBK removes its merge rules and preserves your other Git
+settings. One-time mode ends after the merge.
+
+[Extension guide](extension.md)
 
 </div>

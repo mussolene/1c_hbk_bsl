@@ -16,6 +16,9 @@ export const CONFIGURATION_TREE_COMMANDS = {
   openBinaryForm: "onecHbkBsl.openConfigurationBinaryForm",
   compareManagedForm: "onecHbkBsl.compareManagedForm",
   compareMetadata: "onecHbkBsl.compareMetadataXml",
+  mergeMetadataBranch: "onecHbkBsl.mergeMetadataBranch",
+  enableMetadataMergeDriver: "onecHbkBsl.enableMetadataMergeDriver",
+  disableMetadataMergeDriver: "onecHbkBsl.disableMetadataMergeDriver",
 } as const;
 
 export interface ConfigurationReader {

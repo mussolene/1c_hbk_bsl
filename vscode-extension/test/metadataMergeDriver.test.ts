@@ -4,6 +4,18 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import test from "node:test";
+import { metadataMergeAttributes } from "../src/metadataMergeAttributes";
+
+test("removes all HBK blocks and legacy rules while preserving unrelated Git attributes", () => {
+  const legacy = '# 1C HBK BSL metadata merging\r\n"/Project/Configuration.xml" -merge\r\n';
+  const original = "*.custom merge=custom\n" + legacy + '"unrelated.xml" -merge\r\n';
+  const rules = new Map([["/Project", ["/Project/Configuration.xml"]], ["/Extension", ["/Extension/Configuration.xml"]]]);
+  const enabled = metadataMergeAttributes(original, rules);
+  assert.equal(metadataMergeAttributes(enabled, rules), enabled);
+  assert.match(enabled, /"\/Extension\/Configuration.xml" merge=onec-hbk-xml/);
+  assert.equal(metadataMergeAttributes(enabled), '*.custom merge=custom\n"unrelated.xml" -merge\r\n');
+  assert.throws(() => metadataMergeAttributes('# 1C HBK BSL merge driver ""\n'), /повреждён/);
+});
 
 test("ordinary git merge writes a clean schema and preserves its stages when both branches edit one query", () => {
   const root = mkdtempSync(path.join(tmpdir(), "hbk-xml-merge-"));
@@ -32,8 +44,11 @@ test("ordinary git merge writes a clean schema and preserves its stages when bot
     pass("config", "user.email", "hbk-qa@example.invalid");
     const driver = path.resolve(__dirname, "../src/metadataMergeDriver.js");
     const command = [process.execPath, driver].map((arg) => "'" + arg.split(path.sep).join("/").replace(/'/g, "'\\''") + "'").join(" ");
-    pass("config", "merge.onec-hbk-xml.driver", command + " %O %A %B %P");
-    writeFileSync(path.join(root, ".git/info/attributes"), "**/Templates/*/Ext/Template.xml merge=onec-hbk-xml\n");
+    const attributes = path.join(root, "temporary.attributes");
+    const rules = metadataMergeAttributes("", new Map([["", ["**/Templates/*/Ext/Template.xml"]]]));
+    const driverKey = "merge.onec-hbk-xml.driver";
+    const driverCommand = command + " %O %A %B %P";
+    writeFileSync(attributes, rules);
     mkdirSync(path.dirname(local), { recursive: true });
 
     save(xml(), "base");
@@ -43,10 +58,14 @@ test("ordinary git merge writes a clean schema and preserves its stages when bot
     pass("switch", "-qc", "incoming", base);
     save(xml(undefined, undefined, variant), "variant");
     pass("switch", "-q", "main");
-    pass("merge", "--no-edit", "incoming");
+    pass("-c", `core.attributesFile=${attributes}`, "-c", `${driverKey}=${driverCommand}`, "merge", "--no-edit", "--", "refs/heads/incoming");
     assert.equal(readFileSync(local, "utf8"), xml(undefined, "2", variant));
+    assert.equal(git("config", "--local", "--get", driverKey).status, 1);
+    assert.match(pass("check-attr", "merge", "--", file), /merge: unspecified$/);
     const merged = pass("rev-parse", "HEAD");
 
+    pass("config", driverKey, driverCommand);
+    writeFileSync(path.join(root, ".git/info/attributes"), rules);
     save(xml(commonQuery.replace("SELECT 1", "SELECT 2"), "2", variant), "main query");
     pass("switch", "-qc", "incoming-query", merged);
     save(xml(commonQuery.replace("ORDER BY Period", "ORDER BY Customer"), "2", variant), "incoming query");

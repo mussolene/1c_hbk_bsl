@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import * as vscode from "vscode";
 import { ConfigurationFiles, ConfigurationNode, loadConfigurationTree, ModuleKind } from "./configurationTreeModel";
-import { compositionTemplates, openMetadataComparison, protectMetadataMerges } from "./managedFormComparison";
+import { changeMetadataMergeDriver, compositionTemplates, mergeMetadataBranch, openMetadataComparison, protectMetadataMerges } from "./managedFormComparison";
 import { comparisonKind } from "./managedFormMerge";
 import { openOrdinaryFormModule, registerOrdinaryFormModuleEditor } from "./ordinaryFormModuleEditor";
 
@@ -156,6 +156,18 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
       this.logError(String(error));
       return [];
     }
+  }
+
+  async mergeBranch(context: vscode.ExtensionContext): Promise<void> {
+    await this.mergeSetup;
+    await mergeMetadataBranch(context, this.knownRoots.map(({ root }) => root), this.logError);
+  }
+
+  async changeMergeDriver(enabled: boolean): Promise<void> {
+    this.mergeSetup = this.mergeSetup.then(() => changeMetadataMergeDriver(this.knownRoots.map(({ root }) => root),
+      vscode.Uri.joinPath(this.extensionUri, "out", "xml-merge-driver.js").fsPath, enabled, this.logError))
+      .catch((error) => this.logError(String(error)));
+    await this.mergeSetup;
   }
 
   getTreeItem(element: TreeElement): vscode.TreeItem {
@@ -316,6 +328,9 @@ export function registerConfigurationTree(context: vscode.ExtensionContext, logE
     }),
     vscode.commands.registerCommand(commands.compareManagedForm, compare),
     vscode.commands.registerCommand(commands.compareMetadata, compare),
+    vscode.commands.registerCommand(commands.mergeMetadataBranch, () => provider.mergeBranch(context)),
+    vscode.commands.registerCommand(commands.enableMetadataMergeDriver, () => provider.changeMergeDriver(true)),
+    vscode.commands.registerCommand(commands.disableMetadataMergeDriver, () => provider.changeMergeDriver(false)),
   );
   provider.setVisible(view.visible);
   void refresh();
