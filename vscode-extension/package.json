@@ -117,6 +117,11 @@
         "command": "onecHbkBsl.compareManagedForm",
         "title": "Сравнить управляемую форму 1С",
         "icon": "$(diff)"
+      },
+      {
+        "command": "onecHbkBsl.compareMetadataXml",
+        "title": "Сравнить XML метаданных 1С",
+        "icon": "$(diff)"
       }
     ],
     "views": {
@@ -146,16 +151,19 @@
         { "command": "onecHbkBsl.openConfigurationManagerModule", "when": "false" },
         { "command": "onecHbkBsl.openConfigurationFormModule", "when": "false" },
         { "command": "onecHbkBsl.openConfigurationBinaryForm", "when": "false" },
-        { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml" }
+        { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml" },
+        { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceExtname == .xml && resourceDirname =~ /Subsystems$/" }
       ],
       "editor/title": [
-        { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml", "group": "navigation" }
+        { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml", "group": "navigation" },
+        { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceExtname == .xml && resourceDirname =~ /Subsystems$/", "group": "navigation" }
       ],
       "explorer/context": [
-        { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml", "group": "1_modification" }
+        { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml", "group": "1_modification" },
+        { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceExtname == .xml && resourceDirname =~ /Subsystems$/", "group": "1_modification" }
       ],
       "scm/resourceState/context": [
-        { "command": "onecHbkBsl.compareManagedForm", "when": "scmProvider == git && scmResourceGroup == merge", "group": "inline@1" }
+        { "command": "onecHbkBsl.compareMetadataXml", "when": "scmProvider == git && scmResourceGroup == merge", "group": "inline@1" }
       ],
       "view/title": [
         {
@@ -165,6 +173,11 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "onecHbkBsl.compareMetadataXml",
+          "when": "view == onecHbkBsl.configurationTree && viewItem == onecMergeableMetadataXml",
+          "group": "1_open@1"
+        },
         {
           "command": "onecHbkBsl.compareManagedForm",
           "when": "view == onecHbkBsl.configurationTree && viewItem == onecManagedFormXml",
@@ -187,7 +200,7 @@
         },
         {
           "command": "onecHbkBsl.openConfigurationSource",
-          "when": "view == onecHbkBsl.configurationTree && (viewItem == onecMetadataSource || viewItem == onecMetadataWithModules || viewItem == onecMetadataForm)",
+          "when": "view == onecHbkBsl.configurationTree && (viewItem == onecMetadataSource || viewItem == onecMetadataWithModules || viewItem == onecMetadataForm || viewItem == onecMergeableMetadataXml)",
           "group": "1_open@3"
         }
       ]

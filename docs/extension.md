@@ -45,8 +45,9 @@ Windows x64.
 
 ### Сравнение и объединение управляемых форм
 
-Выберите **Сравнить управляемую форму 1С** у `Form.xml` в дереве, редакторе
-или списке Git-конфликтов. В дереве изменений видны различия по реквизитам,
+Выберите **Сравнить управляемую форму 1С** у `Form.xml` в дереве или редакторе.
+В списке Git-конфликтов доступна команда **Сравнить XML метаданных 1С**.
+В дереве изменений видны различия по реквизитам,
 элементам, командам и свойствам. В инспекторе можно сравнить значения по
 версиям, посмотреть ID узлов и просмотреть исходные фрагменты XML.
 
@@ -65,6 +66,21 @@ Form.xml** записывает проверенный результат. От�
 от появления дублирующихся ID при текстовом слиянии. Правило действует
 при работе с Git из терминала в этом клоне. Для другого клона его
 настраивает расширение после открытия той выгрузки.
+
+### Сравнение и объединение XML конфигурации и подсистем
+
+Выберите **Сравнить XML метаданных 1С** для `Configuration.xml` или XML
+подсистемы. Дерево показывает свойства, дочерние объекты и состав подсистемы.
+HBK сопоставляет дочерние объекты по типу и имени, а состав подсистемы по
+ссылке на объект. Кнопка **Merge Editor VS Code** открывает тот же конфликт
+в стандартном редакторе.
+
+Откройте доверенную выгрузку в HBK перед первым `git merge` из терминала.
+HBK добавляет локальные правила `-merge` для `Configuration.xml` и XML
+подсистем, включая вложенные. Если обе стороны по-разному изменили один
+файл, откройте его из списка Git-конфликтов командой **Сравнить XML
+метаданных 1С**. После применения результата отметьте конфликт разрешённым
+в Git.
 
 ## Рекомендуемые настройки
 
@@ -192,8 +208,9 @@ opening. The tree is available before the BSL server starts.
 
 ### Comparing and merging managed forms
 
-Use **Сравнить управляемую форму 1С** on `Form.xml` from the tree, editor,
-or Git conflicts list. The changes tree groups differences by attribute,
+Use **Сравнить управляемую форму 1С** on `Form.xml` from the tree or editor.
+Use **Сравнить XML метаданных 1С** from the Git conflicts list.
+The changes tree groups differences by attribute,
 control, command, and property. The inspector shows values, node IDs,
 and XML fragments.
 
@@ -210,6 +227,19 @@ files. If both sides edit the same form differently, Git lists it as a
 conflict even when the line edits are separate. This prevents text merges
 from introducing duplicate IDs. The rule also applies to terminal Git in
 that clone. HBK configures each clone when you open its export.
+
+### Comparing and merging configuration and subsystem XML
+
+Use **Сравнить XML метаданных 1С** for `Configuration.xml` or subsystem XML.
+HBK matches child entries by type and name and subsystem membership by
+metadata reference. **Merge Editor VS Code** opens the same Git conflict
+in the standard editor.
+
+Open the trusted export in HBK before the first terminal `git merge` to
+set up local `-merge` rules for the configuration and its subsystems. If both
+sides change the same file differently, open it from Git's conflicts list
+with the HBK command. Mark the conflict resolved in Git after applying the
+result.
 
 ## Recommended settings
 

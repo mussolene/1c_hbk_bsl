@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
-import { planManagedForm, type FormMergeMode } from "./managedFormMerge";
+import { planManagedForm, planMetadataXml, type FormMergeMode, type FormMergePlan, type MetadataMergeKind } from "./managedFormMerge";
 
 const run = promisify(execFile);
 const mergeModes: Record<FormMergeMode, string> = {
@@ -21,7 +21,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return stdout;
 }
 
-export async function protectManagedFormMerges(
+export async function protectMetadataMerges(
   roots: readonly vscode.Uri[], logError: (message: string) => void,
 ): Promise<void> {
   const repositories = new Map<string, Set<string>>();
@@ -33,9 +33,12 @@ export async function protectManagedFormMerges(
       const relative = path.relative(realpathSync(top), realpathSync(root));
       if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep)) continue;
       const escaped = relative.split(path.sep).join("/").replace(/[\\*?[\]]/g, "\\$&");
-      const pattern = escaped ? `/${escaped}/**/Ext/Form.xml` : "**/Ext/Form.xml";
       const rules = repositories.get(attributes) ?? new Set<string>();
-      rules.add(`${JSON.stringify(pattern)} -merge`);
+      const prefix = escaped ? `/${escaped}` : "";
+      for (const pattern of [escaped ? `${prefix}/**/Ext/Form.xml` : "**/Ext/Form.xml",
+        `${prefix}/Configuration.xml`, `${prefix}/Subsystems/*.xml`, `${prefix}/Subsystems/**/Subsystems/*.xml`]) {
+        rules.add(`${JSON.stringify(pattern)} -merge`);
+      }
       repositories.set(attributes, rules);
     } catch (error) {
       if ((error as { code?: unknown }).code !== 128) logError(String(error));
@@ -63,7 +66,7 @@ export async function protectManagedFormMerges(
           const separator = current && !current.endsWith("\n") ? newline : "";
           if (existing) await handle.chmod(existing.mode & 0o777);
           await handle.writeFile(Buffer.concat([bytes, Buffer.from(separator +
-            ["# 1C HBK BSL managed form merging", ...missing, ""].join(newline))]));
+            ["# 1C HBK BSL metadata merging", ...missing, ""].join(newline))]));
         } finally {
           await handle.close();
         }
@@ -73,7 +76,7 @@ export async function protectManagedFormMerges(
         if (!replaced) await unlink(lock);
       }
     } catch (error) {
-      logError(`Не удалось настроить защиту Form.xml в ${attributes}: ${String(error)}`);
+      logError(`Не удалось настроить защиту XML метаданных в ${attributes}: ${String(error)}`);
     }
   }
 }
@@ -134,32 +137,57 @@ async function versions(uri: vscode.Uri): Promise<FormVersions> {
   return { left, right, working: right };
 }
 
-export async function openManagedFormComparison(
+function comparisonKind(filename: string): "Form" | MetadataMergeKind | undefined {
+  if (path.basename(filename) === "Form.xml") return "Form";
+  if (path.basename(filename) === "Configuration.xml") return "Configuration";
+  if (path.extname(filename) !== ".xml") return;
+  let directory = path.dirname(filename);
+  while (path.basename(directory) === "Subsystems") {
+    const parent = path.dirname(directory);
+    if (existsSync(path.join(parent, "Configuration.xml"))) return "Subsystem";
+    directory = path.dirname(parent);
+  }
+  return undefined;
+}
+
+export async function openMetadataComparison(
   context: vscode.ExtensionContext,
   uri: vscode.Uri | undefined,
   logError: (message: string) => void,
 ): Promise<void> {
-  if (uri?.scheme !== "file" || path.basename(uri.fsPath) !== "Form.xml") {
-    void vscode.window.showInformationMessage("Выберите файл Form.xml управляемой формы.");
+  const kind = uri?.scheme === "file" ? comparisonKind(uri.fsPath) : undefined;
+  if (!uri || !kind) {
+    void vscode.window.showInformationMessage("Выберите Form.xml, Configuration.xml или XML подсистемы 1С.");
     return;
   }
   if (!vscode.workspace.isTrusted) {
     void vscode.window.showInformationMessage("Для чтения версий Git требуется доверенная рабочая область.");
     return;
   }
+  const filename = path.basename(uri.fsPath);
+  const isForm = kind === "Form";
   try {
     const files = await versions(uri);
     const conflict = files.base !== undefined;
     const base = conflict ? files.base! : files.left;
     let mode: FormMergeMode = "merge-main";
-    let plan = planManagedForm(base, files.left, files.right, mode);
+    const calculate = (mode: FormMergeMode): FormMergePlan => {
+      try {
+        return isForm ? planManagedForm(base, files.left, files.right, mode)
+          : planMetadataXml(kind, base, files.left, files.right, mode);
+      } catch (error) {
+        logError(String(error));
+        return { xml: null, changes: [], problems: ["Не удалось разобрать структуру одной из версий XML."] };
+      }
+    };
+    let plan = calculate(mode);
     const open = vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri.toString());
     let applyAllowed = conflict && files.working !== null && !open?.isDirty;
     let applying = false;
     const assets = vscode.Uri.joinPath(context.extensionUri, "media", "form-compare");
-    const owner = path.basename(path.dirname(path.dirname(uri.fsPath)));
+    const owner = isForm ? path.basename(path.dirname(path.dirname(uri.fsPath))) : filename;
     const panel = vscode.window.createWebviewPanel(
-      "onecHbkBsl.managedFormComparison", `Форма 1С · ${owner}`, vscode.ViewColumn.Active,
+      "onecHbkBsl.managedFormComparison", `${isForm ? "Форма 1С" : "Метаданные 1С"} · ${owner}`, vscode.ViewColumn.Active,
       { enableScripts: true, localResourceRoots: [assets] },
     );
     const asset = (...segments: string[]): string =>
@@ -174,7 +202,7 @@ export async function openManagedFormComparison(
         changes: plan.changes, problems: plan.problems,
       };
     };
-    const data = Buffer.from(JSON.stringify({ ...panelState(), mergeModes })).toString("base64");
+    const data = Buffer.from(JSON.stringify({ ...panelState(), mergeModes, isForm, filename })).toString("base64");
     panel.webview.onDidReceiveMessage(async (message: unknown) => {
       if (!message || typeof message !== "object" || !("type" in message) || applying) return;
       const notify = (text: string): Thenable<boolean> => panel.webview.postMessage({ type: "notice", text });
@@ -195,7 +223,7 @@ export async function openManagedFormComparison(
           Object.hasOwn(mergeModes, message.mode)) {
         const nextMode = message.mode as FormMergeMode;
         if (nextMode !== mode) {
-          plan = planManagedForm(base, files.left, files.right, nextMode);
+          plan = calculate(nextMode);
           mode = nextMode;
         }
         void panel.webview.postMessage({ type: "plan", state: panelState() });
@@ -226,11 +254,11 @@ export async function openManagedFormComparison(
         applyAllowed = false;
         const saved = await document.save();
         void panel.webview.postMessage({ type: "plan", state: panelState() });
-        void notify(saved ? "Результат записан в Form.xml. Проверьте его и отметьте конфликт разрешённым в Git."
-          : "Результат внесён в буфер Form.xml. Сохраните открытый файл.");
+        void notify(saved ? `Результат записан в ${filename}. Проверьте его и отметьте конфликт разрешённым в Git.`
+          : `Результат внесён в буфер ${filename}. Сохраните открытый файл.`);
       } catch (error) {
         logError(String(error));
-        void notify("Не удалось применить результат к Form.xml.");
+        void notify(`Не удалось применить результат к ${filename}.`);
       } finally {
         applying = false;
       }
@@ -244,12 +272,12 @@ export async function openManagedFormComparison(
   <link rel="stylesheet" href="${asset("comparison.css")}">
 </head>
 <body>
-  <main id="comparison" aria-label="Сравнение управляемой формы"></main>
+  <main id="comparison" aria-label="${isForm ? "Сравнение управляемой формы" : "Сравнение XML метаданных"}"></main>
   <script src="${asset("comparison.js")}"></script>
 </body>
 </html>`;
   } catch (error) {
     logError(String(error));
-    void vscode.window.showErrorMessage("Не удалось прочитать версии формы. Проверьте, что Form.xml находится в репозитории Git.");
+    void vscode.window.showErrorMessage(`Не удалось прочитать версии ${filename}. Проверьте XML и репозиторий Git.`);
   }
 }

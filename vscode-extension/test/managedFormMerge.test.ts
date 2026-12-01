@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planManagedForm } from "../src/managedFormMerge";
+import { planManagedForm, planMetadataXml, type MetadataMergeKind } from "../src/managedFormMerge";
 
 const form = (children: string, attributes = ""): string =>
   '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n'
@@ -201,4 +201,49 @@ test("merges separately added commands when both sides add the Commands collecti
   const result = planManagedForm(base, left, right);
   assert.deepEqual(result.problems, []);
   assert.equal(result.xml, left.replace("</Commands>", '<Command name="Дополнительная" id="2"/></Commands>'));
+});
+
+const metadata = (kind: MetadataMergeKind, children: string, properties = "<Name>Тест</Name>", uuid = "11111111-1111-1111-1111-111111111111"): string =>
+  '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable">'
+  + `<${kind} uuid="${uuid}"><Properties>${properties}</Properties><ChildObjects>${children}</ChildObjects></${kind}>`
+  + '</MetaDataObject>';
+
+test("configuration merge deduplicates objectively identical additions and retains distinct types and existing order", () => {
+  const branch = (members: string) => metadata("Configuration", members);
+  const a = "<CommonModule>А</CommonModule>";
+  const b = "<CommonModule>Б</CommonModule>";
+  const module = "<CommonModule>Новое</CommonModule>";
+  const role = "<Role>Новое</Role>";
+  const plan = planMetadataXml("Configuration", branch(a + b), branch(a + module + b), branch(a + b + module + role));
+  assert.deepEqual(plan.problems, []);
+  assert.equal(plan.xml, branch(a + module + b + role));
+  assert.deepEqual(plan.changes.map(({ path, origin }) => [path.at(-1), origin]), [
+    ["CommonModule.Новое", "both"], ["Role.Новое", "right"],
+  ]);
+});
+
+test("subsystem merges membership references and nested subsystem entries separately", () => {
+  const ref = (name: string) => `<xr:Item>Catalog.${name}</xr:Item>`;
+  const child = (name: string) => `<Subsystem>${name}</Subsystem>`;
+  const branch = (refs: string, children = "") => metadata("Subsystem", children, `<Name>Тест</Name><Content>${refs}</Content>`);
+  const base = branch(ref("А") + ref("Б"));
+  const ours = branch(ref("Б"), child("Вложенная"));
+  const theirs = branch(ref("А") + ref("Б") + ref("В"));
+  const plan = planMetadataXml("Subsystem", base, ours, theirs);
+  assert.deepEqual(plan.problems, []);
+  assert.equal(plan.xml, branch(ref("Б") + ref("В"), child("Вложенная")));
+  assert.ok(plan.changes.some(({ path, kind }) => path.at(-1) === "Catalog.А" && kind === "remove"));
+  assert.ok(plan.changes.some(({ path, kind }) => path.at(-1) === "Subsystem.Вложенная" && kind === "add"));
+});
+
+test("metadata merge reports competing reorderings and rejects duplicate entries and unrelated UUIDs", () => {
+  const branch = (...names: string[]) => metadata("Configuration", names.map((name) =>
+    `<Catalog>${name}</Catalog>`).join(""));
+  const base = branch("А", "Б", "В");
+  const plan = planMetadataXml("Configuration", base, branch("Б", "А", "В"), branch("А", "В", "Б"));
+  assert.ok(plan.changes.some(({ path, origin }) => path.at(-1) === "Порядок элементов" && origin === "conflict"));
+  assert.match(planMetadataXml("Configuration", base, branch("А", "а"), base).problems.join(), /Повтор записи/);
+  const unrelated = base.replace("11111111-", "22222222-");
+  assert.match(planMetadataXml("Configuration", base, unrelated, base).problems.join(), /разные UUID/);
+  assert.throws(() => planMetadataXml("Subsystem", base, base, base), /ожидается объект метаданных Subsystem/);
 });

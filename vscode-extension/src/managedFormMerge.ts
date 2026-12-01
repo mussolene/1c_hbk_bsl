@@ -22,8 +22,12 @@ interface Parser {
 
 const sax = require("sax") as { parser(strict: boolean, options: object): Parser };
 const namespace = "http://v8.1c.ru/8.3/xcf/logform";
+const metadataNamespace = "http://v8.1c.ru/8.3/MDClasses";
+const readableNamespace = "http://v8.1c.ru/8.3/xcf/readable";
 const coreNamespace = "http://v8.1c.ru/8.1/data/core";
 const formCollections = new Set(["ChildItems", "Attributes", "Commands", "Parameters", "Events"]);
+export type MetadataMergeKind = "Configuration" | "Subsystem";
+const metadataCollections = new Set(["ChildObjects", "Content", "DefaultRoles"]);
 
 interface Element {
   tag: Tag;
@@ -39,13 +43,13 @@ interface Element {
   gaps: string[];
 }
 
-function parse(xml: string | null): Element | undefined {
+function parse(xml: string | null, metadata?: MetadataMergeKind): Element | undefined {
   if (xml === null) return;
-  if (!xml.trim()) throw new Error("Пустая версия Form.xml.");
+  if (!xml.trim()) throw new Error("Пустая версия XML.");
   const parser = sax.parser(true, { xmlns: true, strictEntities: true });
   const stack: Element[] = [];
   let root: Element | undefined;
-  parser.ondoctype = () => { throw new Error("DOCTYPE в Form.xml не поддерживается."); };
+  parser.ondoctype = () => { throw new Error("DOCTYPE в XML 1С не поддерживается."); };
   parser.onopentag = (tag) => {
     const node: Element = {
       tag, source: xml, start: parser.startTagPosition - 1, openEnd: parser.position,
@@ -55,8 +59,9 @@ function parse(xml: string | null): Element | undefined {
     if (stack.length) {
       stack.at(-1)!.children.push(node);
     } else {
-      if (root || tag.local !== "Form" || tag.uri !== namespace) {
-        throw new Error("Ожидается XML управляемой формы 1С.");
+      if (root || tag.local !== (metadata ? "MetaDataObject" : "Form") ||
+          tag.uri !== (metadata ? metadataNamespace : namespace)) {
+        throw new Error(metadata ? "Ожидается XML метаданных 1С." : "Ожидается XML управляемой формы 1С.");
       }
       root = node;
     }
@@ -82,7 +87,11 @@ function parse(xml: string | null): Element | undefined {
     ])).digest("hex");
   };
   parser.write(xml).close();
-  if (!root) throw new Error("В файле отсутствует управляемая форма.");
+  if (!root) throw new Error("В файле отсутствует корневой элемент XML.");
+  if (metadata && (root.children.length !== 1 || root.children[0].tag.local !== metadata ||
+      root.children[0].tag.uri !== metadataNamespace)) {
+    throw new Error(`В файле ожидается объект метаданных ${metadata}.`);
+  }
   return root;
 }
 
@@ -131,6 +140,22 @@ const key = (node: Element): string => JSON.stringify([
   node.tag.name, node.tag.uri, name(node) || (node.tag.local === "item"
     ? node.children.find((child) => child.tag.local === "lang")?.text : undefined),
 ]);
+function metadataMember(node: Element, parent: string): string | undefined {
+  if (node.children.length || !node.text.trim()) return;
+  if ((parent === "ChildObjects" && node.tag.uri === metadataNamespace) ||
+      ((parent === "Content" || parent === "DefaultRoles") && node.tag.local === "Item" &&
+        node.tag.uri === readableNamespace)) {
+    return node.text.trim();
+  }
+  return undefined;
+}
+
+const metadataLabels: Record<string, string> = {
+  MetaDataObject: "Метаданные", Configuration: "Конфигурация", Subsystem: "Подсистема",
+  Properties: "Свойства", ChildObjects: "Дочерние объекты", Content: "Состав подсистемы",
+  DefaultRoles: "Роли по умолчанию", InternalInfo: "Внутренние идентификаторы",
+  Name: "Имя", Synonym: "Синоним", Comment: "Комментарий",
+};
 const label = (node: Element): string => {
   const labels: Record<string, string> = {
     Form: "Форма", ChildItems: "Элементы", Attributes: "Реквизиты", Events: "События",
@@ -228,7 +253,23 @@ class Merge {
   readonly changes: FormChange[] = [];
   readonly problems = new Set<string>();
 
-  constructor(private readonly priority: Side) {}
+  constructor(private readonly priority: Side, private readonly metadata?: MetadataMergeKind) {}
+
+  private memberKey(node: Element, parent: string): string {
+    const member = this.metadata ? metadataMember(node, parent) : undefined;
+    return member === undefined ? key(node) : JSON.stringify([node.tag.uri, node.tag.local, member.toLowerCase()]);
+  }
+
+  private title(node: Element, parent: string): string {
+    if (!this.metadata) return label(node);
+    const member = metadataMember(node, parent);
+    if (member !== undefined) return parent === "ChildObjects" ? `${node.tag.local}.${member}` : member;
+    return metadataLabels[node.tag.local] ?? label(node);
+  }
+
+  private collection(local: string): boolean {
+    return this.metadata ? metadataCollections.has(local) : formCollections.has(local);
+  }
 
   private select<T>(
     values: Versions<T>, equal: (a: T, b: T) => boolean, display: (value: T) => string | null,
@@ -275,14 +316,14 @@ class Merge {
     const node = left ?? right ?? base;
     if (!node || (same(base, left) && same(base, right))) return raw(left);
     if (!base && left && right && (left.children.length || right.children.length) &&
-        node.tag.uri === namespace && left.attributes === right.attributes &&
+        node.tag.uri === (this.metadata ? metadataNamespace : namespace) && left.attributes === right.attributes &&
         left.tag.name === right.tag.name && left.tag.uri === right.tag.uri &&
-        (formCollections.has(node.tag.local) || !parent) &&
+        (this.collection(node.tag.local) || (!this.metadata && !parent)) &&
         !left.gaps.some((gap) => gap.trim()) && !right.gaps.some((gap) => gap.trim())) {
       // Both sides created the same container. Its members have no common version.
       base = { ...left, children: [], gaps: [""], signature: "" };
     }
-    const part = alignedKey ?? key(node);
+    const part = alignedKey ?? this.memberKey(node, parent?.parent ?? "");
     const nodes: Versions<Element | undefined> = [base, left, right];
     const subject = node.tag.uri === namespace && nodes.some((item) => item?.tag.attributes.id)
       ? {
@@ -292,12 +333,12 @@ class Merge {
       } : parent?.subject;
     const location: Location = {
       keys: [...parent?.keys ?? [], part],
-      labels: [...parent?.labels ?? [], label(node)],
+      labels: [...parent?.labels ?? [], this.title(node, parent?.parent ?? "")],
       parent: node.tag.local,
       subject,
     };
     const namedChildren = nodes.map((version) =>
-      new Map(version?.children.map((child) => [key(child), child] as const)));
+      new Map(version?.children.map((child) => [this.memberKey(child, node.tag.local), child] as const)));
     const kind = !base ? "add" : !left || !right ? "remove" : "edit";
     const typeDescription = node.tag.uri === namespace && node.tag.local === "Type" &&
       (parent?.parent === "Attribute" || parent?.parent === "Parameter");
@@ -362,9 +403,10 @@ class Merge {
     const l = [...left.keys()].filter((key) => retained.has(key));
     const r = [...right.keys()].filter((key) => retained.has(key));
     const orderLocation = { ...location, keys: [...location.keys, "@order"], labels: [...location.labels, "Порядок элементов"] };
-    const renderOrder = (keys: string[]): string => keys.map((key) => label((left.get(key) ?? right.get(key))!)).join(", ");
+    const renderOrder = (keys: string[]): string => keys.map((key) =>
+      this.title((left.get(key) ?? right.get(key))!, location.parent)).join(", ");
     const chosen = this.select([common, l, r], sameOrder, renderOrder, orderLocation, "edit");
-    if (!formCollections.has(location.parent)) {
+    if (!this.collection(location.parent)) {
       const positions = new Set<string | undefined>();
       let anchor: string | undefined;
       for (const part of left.keys()) {
@@ -563,39 +605,79 @@ function validate(result: Element, sources: Element[]): string[] {
   return [...new Set(problems)];
 }
 
+function validateMetadata(root: Element): string[] {
+  const problems: string[] = [];
+  const object = root.children[0];
+  const properties = object.children.find((child) => child.tag.local === "Properties");
+  for (const section of [...object.children, ...properties?.children ?? []]) {
+    const parent = section.tag.local;
+    if (section.tag.uri !== metadataNamespace || !metadataCollections.has(parent)) continue;
+    const keys = new Set<string>();
+    for (const node of section.children) {
+      const member = metadataMember(node, parent);
+      if (member === undefined) continue;
+      const key = `${node.tag.uri}:${node.tag.local}:${member.toLowerCase()}`;
+      if (keys.has(key)) problems.push(`Повтор записи ${member} (${metadataLabels[parent]}).`);
+      keys.add(key);
+    }
+  }
+  return problems;
+}
+
 export function planManagedForm(
   baseXml: string | null, leftXml: string | null, rightXml: string | null,
   mode: FormMergeMode = "merge-main",
 ): FormMergePlan {
-  const base = parse(baseXml);
-  const left = parse(leftXml);
-  const right = parse(rightXml);
+  return planXml(baseXml, leftXml, rightXml, mode);
+}
+
+export function planMetadataXml(
+  kind: MetadataMergeKind, baseXml: string | null, leftXml: string | null, rightXml: string | null,
+  mode: FormMergeMode = "merge-main",
+): FormMergePlan {
+  return planXml(baseXml, leftXml, rightXml, mode, kind);
+}
+
+function planXml(
+  baseXml: string | null, leftXml: string | null, rightXml: string | null, mode: FormMergeMode,
+  metadata?: MetadataMergeKind,
+): FormMergePlan {
+  const base = parse(baseXml, metadata);
+  const left = parse(leftXml, metadata);
+  const right = parse(rightXml, metadata);
   const priority = mode === "merge-incoming" || mode === "take-incoming" ? "right" : "left";
-  const merge = new Merge(priority);
+  const merge = new Merge(priority, metadata);
   const value = merge.element(base, left, right);
+  const missing = metadata ? "Выбранная версия не содержит XML метаданных." : "Выбранная версия не содержит Form.xml.";
   if (mode === "take-main" || mode === "take-incoming") {
     const source = priority === "left" ? left : right;
     return {
       xml: source?.source ?? null,
       changes: merge.changes,
-      problems: source ? validate(source, [source]) : ["Выбранная версия не содержит Form.xml."],
+      problems: source ? (metadata ? validateMetadata(source) : validate(source, [source])) : [missing],
     };
   }
   const envelope = left ?? right ?? base;
   let xml = value && envelope ? envelope.source.slice(0, envelope.start) + value + envelope.source.slice(envelope.end) : null;
   const candidates = [base, left, right].filter((source): source is Element => !!source);
   try {
-    let result = parse(xml);
-    if (xml && result && left && right) {
+    let result = parse(xml, metadata);
+    if (!metadata && xml && result && left && right) {
       const renumbered = assignIncomingIds(xml, result, base, left, right);
       if (xml !== renumbered) {
         xml = renumbered;
         result = parse(xml);
       }
     }
-    const problems = result ? validate(result, candidates) : ["Результат удаляет файл формы."];
-    return { xml, changes: merge.changes, problems: [...merge.problems, ...problems] };
+    const problems = metadata ? candidates.flatMap(validateMetadata) : [];
+    if (metadata && new Set(candidates.map((source) => source.children[0].tag.attributes.uuid?.value).filter(Boolean)).size > 1) {
+      problems.push("Версии содержат разные UUID объекта. Проверьте соответствие объектов.");
+    }
+    if (result) problems.push(...(metadata ? validateMetadata(result) : validate(result, candidates)));
+    else problems.push(metadata ? "Результат удаляет XML метаданных." : "Результат удаляет файл формы.");
+    return { xml, changes: merge.changes, problems: [...new Set([...merge.problems, ...problems])] };
   } catch {
-    return { xml: null, changes: merge.changes, problems: ["Объединённый XML нарушает структуру формы или пространства имён."] };
+    const structure = metadata ? "структуру метаданных" : "структуру формы";
+    return { xml: null, changes: merge.changes, problems: [`Объединённый XML нарушает ${structure} или пространства имён.`] };
   }
 }

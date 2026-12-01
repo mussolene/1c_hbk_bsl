@@ -14,7 +14,8 @@
     conflict: "Запись заблокирована" };
   const resolvedOrigin = (change) => change.origin === "conflict"
     ? view.wholeSide ?? change.resolution ?? "conflict" : change.origin;
-  const sections = ["Свойства формы", "Реквизиты", "Элементы", "Команды", "События", "Параметры"];
+  const sections = view.isForm ? ["Свойства формы", "Реквизиты", "Элементы", "Команды", "События", "Параметры"]
+    : ["Свойства", "Дочерние объекты", "Внутренние идентификаторы"];
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -31,10 +32,11 @@
   }
 
   const header = element("header", "review-header");
-  header.append(element("h1", "", view.conflict ? "Объединение формы" : "Изменения формы"));
+  const subject = view.isForm ? "формы" : "метаданных";
+  header.append(element("h1", "", view.conflict ? `Объединение ${subject}` : `Изменения ${subject}`));
   const status = element("p", "status");
   status.setAttribute("role", "status");
-  const apply = view.conflict ? button("Применить к Form.xml", () => {
+  const apply = view.conflict ? button(`Применить к ${view.filename}`, () => {
     writing = true;
     renderStatus();
     api.postMessage({ type: "apply", mode: view.mode });
@@ -42,7 +44,7 @@
   header.append(status);
   const modeSelect = view.conflict ? element("select", "merge-mode") : null;
   if (modeSelect) {
-    modeSelect.setAttribute("aria-label", "Режим объединения всей формы");
+    modeSelect.setAttribute("aria-label", "Режим объединения файла");
     for (const [value, label] of Object.entries(view.mergeModes)) {
       const option = element("option", "", label);
       option.value = value;
@@ -61,7 +63,7 @@
 
   const layout = element("div", "review-layout");
   const navigation = element("aside", "changes-panel");
-  navigation.setAttribute("aria-label", "Дерево изменений формы");
+  navigation.setAttribute("aria-label", `Дерево изменений ${subject}`);
   const controls = element("div", "changes-controls");
   const search = element("input", "search");
   search.type = "search";
@@ -104,10 +106,10 @@
   host.append(header, layout);
 
   function visiblePath(change) {
-    const path = change.path.slice(1);
-    if (!path.length) return ["Свойства формы"];
+    const path = change.path.slice(view.isForm ? 1 : 2);
+    if (!path.length) return [sections[0]];
     if (!sections.includes(path[0])) {
-      path.unshift("Свойства формы");
+      path.unshift(sections[0]);
     }
     return path;
   }
@@ -222,7 +224,7 @@
       return;
     }
     inspector.hidden = false;
-    inspector.append(element("h2", "", visiblePath(change).join(" / ") || "Форма"));
+    inspector.append(element("h2", "", visiblePath(change).join(" / ")));
     const versions = ["База", ...sides].map((title, index) => ({ title, index }))
       .filter(({ index }) => index !== 0 || view.conflict);
     const subject = change.subject;

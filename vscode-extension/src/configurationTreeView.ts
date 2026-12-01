@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import * as vscode from "vscode";
 import { ConfigurationFiles, ConfigurationNode, loadConfigurationTree, ModuleKind } from "./configurationTreeModel";
-import { openManagedFormComparison, protectManagedFormMerges } from "./managedFormComparison";
+import { openMetadataComparison, protectMetadataMerges } from "./managedFormComparison";
 import { openOrdinaryFormModule, registerOrdinaryFormModuleEditor } from "./ordinaryFormModuleEditor";
 
 import { CONFIGURATION_TREE_COMMANDS as commands } from "./extensionContract";
@@ -129,7 +129,7 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
 
     this.knownRoots = found;
     if (vscode.workspace.isTrusted) {
-      await protectManagedFormMerges(found.map(({ root }) => root), this.logError);
+      await protectMetadataMerges(found.map(({ root }) => root), this.logError);
     }
     if (this.roots !== roots) return;
     await vscode.commands.executeCommand("setContext", configurationsContext, found.length > 0);
@@ -168,7 +168,8 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
       item.tooltip = item.resourceUri.path;
       if (node.kind === "object" || node.kind === "configuration" || node.kind === "extension") {
         const isForm = node.metadataKind === "Form" || node.metadataKind === "CommonForm";
-        item.contextValue = isForm ? "onecMetadataForm"
+        const mergeable = node.file === "Configuration.xml" || node.metadataKind === "Subsystem";
+        item.contextValue = mergeable ? "onecMergeableMetadataXml" : isForm ? "onecMetadataForm"
           : node.moduleFile ? "onecMetadataWithModules" : "onecMetadataSource";
       }
       if (!node.children) {
@@ -233,6 +234,13 @@ export function registerConfigurationTree(context: vscode.ExtensionContext, logE
   const markers = vscode.workspace.createFileSystemWatcher(configurationMarker);
   const refresh = (): Promise<void> => provider.refresh().catch((error) => logError(String(error)));
   const onMarkerChange = (): void => provider.scheduleRefresh(true);
+  const compare = (source?: vscode.Uri | TreeElement | { resourceUri: vscode.Uri }): Promise<void> => {
+    const uri = source instanceof vscode.Uri ? source
+      : source && "resourceUri" in source ? source.resourceUri
+      : source?.node.file ? vscode.Uri.joinPath(source.root, source.node.file)
+      : vscode.window.activeTextEditor?.document.uri;
+    return openMetadataComparison(context, uri, logError);
+  };
 
   const openModule = async (kind: ModuleKind, element?: TreeElement): Promise<void> => {
     if (!element) {
@@ -292,13 +300,8 @@ export function registerConfigurationTree(context: vscode.ExtensionContext, logE
         await vscode.commands.executeCommand("vscode.open", vscode.Uri.joinPath(element.root, element.node.file));
       }
     }),
-    vscode.commands.registerCommand(commands.compareManagedForm, (source?: vscode.Uri | TreeElement | { resourceUri: vscode.Uri }) => {
-      const uri = source instanceof vscode.Uri ? source
-        : source && "resourceUri" in source ? source.resourceUri
-        : source?.node.file ? vscode.Uri.joinPath(source.root, source.node.file)
-        : vscode.window.activeTextEditor?.document.uri;
-      return openManagedFormComparison(context, uri, logError);
-    }),
+    vscode.commands.registerCommand(commands.compareManagedForm, compare),
+    vscode.commands.registerCommand(commands.compareMetadata, compare),
   );
   provider.setVisible(view.visible);
   void refresh();
