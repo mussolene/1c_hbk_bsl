@@ -174,6 +174,7 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
       }
       if (!node.children) {
         if (node.file.endsWith("/Ext/Form.xml")) item.contextValue = "onecManagedFormXml";
+        if (/^Roles\/[^/]+\/Ext\/Rights\.xml$/.test(node.file)) item.contextValue = "onecMergeableMetadataXml";
         item.command = node.kind === "binaryForm"
           ? { command: commands.openBinaryForm, title: "Обычная форма 1С", arguments: [element] }
           : node.kind === "module" && node.file.endsWith("/Form.bin")

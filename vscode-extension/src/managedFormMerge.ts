@@ -23,11 +23,13 @@ interface Parser {
 const sax = require("sax") as { parser(strict: boolean, options: object): Parser };
 const namespace = "http://v8.1c.ru/8.3/xcf/logform";
 const metadataNamespace = "http://v8.1c.ru/8.3/MDClasses";
+const rightsNamespace = "http://v8.1c.ru/8.2/roles";
 const readableNamespace = "http://v8.1c.ru/8.3/xcf/readable";
 const coreNamespace = "http://v8.1c.ru/8.1/data/core";
 const formCollections = new Set(["ChildItems", "Attributes", "Commands", "Parameters", "Events"]);
-export type MetadataMergeKind = "Configuration" | "Subsystem";
+export type MetadataMergeKind = "Configuration" | "Subsystem" | "Rights";
 const metadataCollections = new Set(["ChildObjects", "Content", "DefaultRoles"]);
+const roleFlags = new Set(["setForNewObjects", "setForAttributesByDefault", "independentRightsOfChildObjects"]);
 
 interface Element {
   tag: Tag;
@@ -59,8 +61,9 @@ function parse(xml: string | null, metadata?: MetadataMergeKind): Element | unde
     if (stack.length) {
       stack.at(-1)!.children.push(node);
     } else {
-      if (root || tag.local !== (metadata ? "MetaDataObject" : "Form") ||
-          tag.uri !== (metadata ? metadataNamespace : namespace)) {
+      const expected = metadata === "Rights" ? ["Rights", rightsNamespace]
+        : metadata ? ["MetaDataObject", metadataNamespace] : ["Form", namespace];
+      if (root || tag.local !== expected[0] || tag.uri !== expected[1]) {
         throw new Error(metadata ? "Ожидается XML метаданных 1С." : "Ожидается XML управляемой формы 1С.");
       }
       root = node;
@@ -88,7 +91,7 @@ function parse(xml: string | null, metadata?: MetadataMergeKind): Element | unde
   };
   parser.write(xml).close();
   if (!root) throw new Error("В файле отсутствует корневой элемент XML.");
-  if (metadata && (root.children.length !== 1 || root.children[0].tag.local !== metadata ||
+  if (metadata && metadata !== "Rights" && (root.children.length !== 1 || root.children[0].tag.local !== metadata ||
       root.children[0].tag.uri !== metadataNamespace)) {
     throw new Error(`В файле ожидается объект метаданных ${metadata}.`);
   }
@@ -141,6 +144,11 @@ const key = (node: Element): string => JSON.stringify([
     ? node.children.find((child) => child.tag.local === "lang")?.text : undefined),
 ]);
 function metadataMember(node: Element, parent: string): string | undefined {
+  if (node.tag.uri === rightsNamespace &&
+      ((parent === "Rights" && ["object", "restrictionTemplate"].includes(node.tag.local)) ||
+        (parent === "object" && node.tag.local === "right"))) {
+    return node.children.find((child) => child.tag.uri === rightsNamespace && child.tag.local === "name")?.text.trim() || undefined;
+  }
   if (node.children.length || !node.text.trim()) return;
   if ((parent === "ChildObjects" && node.tag.uri === metadataNamespace) ||
       ((parent === "Content" || parent === "DefaultRoles") && node.tag.local === "Item" &&
@@ -155,6 +163,11 @@ const metadataLabels: Record<string, string> = {
   Properties: "Свойства", ChildObjects: "Дочерние объекты", Content: "Состав подсистемы",
   DefaultRoles: "Роли по умолчанию", InternalInfo: "Внутренние идентификаторы",
   Name: "Имя", Synonym: "Синоним", Comment: "Комментарий",
+  Rights: "Права роли", name: "Имя", value: "Значение права",
+  restrictionByCondition: "Ограничение доступа", condition: "Условие",
+  restrictionTemplate: "Шаблон ограничения",
+  setForNewObjects: "Права новых объектов", setForAttributesByDefault: "Права реквизитов по умолчанию",
+  independentRightsOfChildObjects: "Независимые права дочерних объектов",
 };
 const label = (node: Element): string => {
   const labels: Record<string, string> = {
@@ -193,7 +206,8 @@ function attributeChanges(nodes: Versions<Element | undefined>, path: string[]):
   return changes;
 }
 
-function describeProperties(nodes: Versions<Element | undefined>, path: string[], properties: FormProperty[]): void {
+function describeProperties(nodes: Versions<Element | undefined>, path: string[], properties: FormProperty[],
+  getLabel = label): void {
   const [base, left, right] = nodes;
   if (same(base, left) && same(base, right)) return;
   properties.push(...attributeChanges(nodes, path));
@@ -229,7 +243,7 @@ function describeProperties(nodes: Versions<Element | undefined>, path: string[]
   const rows: { label: string; versions: Versions<Element | undefined> }[] = [];
   for (const key of keys) {
     const versions = children.map((version) => version.get(key)) as Versions<Element | undefined>;
-    const title = label((versions[1] ?? versions[2] ?? versions[0])!);
+    const title = getLabel((versions[1] ?? versions[2] ?? versions[0])!);
     totals.set(title, (totals.get(title) ?? 0) + 1);
     rows.push({ label: title, versions });
   }
@@ -238,7 +252,7 @@ function describeProperties(nodes: Versions<Element | undefined>, path: string[]
     const index = (indices.get(row.label) ?? 0) + 1;
     indices.set(row.label, index);
     const title = totals.get(row.label)! > 1 ? `${row.label} ${index}` : row.label;
-    describeProperties(row.versions, [...path, title], properties);
+    describeProperties(row.versions, [...path, title], properties, getLabel);
   }
 }
 
@@ -268,12 +282,13 @@ class Merge {
   }
 
   private collection(local: string): boolean {
+    if (this.metadata === "Rights") return local === "Rights" || local === "object";
     return this.metadata ? metadataCollections.has(local) : formCollections.has(local);
   }
 
   private select<T>(
     values: Versions<T>, equal: (a: T, b: T) => boolean, display: (value: T) => string | null,
-    location: Location, kind: FormChange["kind"], properties?: FormProperty[],
+    location: Location, kind: FormChange["kind"], properties?: FormProperty[], manual = false,
   ): T {
     const [base, left, right] = values;
     const leftChanged = !equal(base, left);
@@ -281,13 +296,13 @@ class Merge {
     if (!leftChanged && !rightChanged) return left;
     const origin = !leftChanged ? "right" : !rightChanged ? "left" : equal(left, right) ? "both" : "conflict";
     const id = JSON.stringify(location.keys);
-    const resolution = origin === "conflict" ? this.priority : undefined;
+    const resolution = origin === "conflict" && !manual ? this.priority : undefined;
     this.changes.push({
       id, path: location.labels, origin, kind,
       values: [display(base), display(left), display(right)], resolution,
       subject: location.subject, properties: properties?.length ? properties : undefined,
     });
-    return (resolution ?? origin) === "right" ? right : left;
+    return (resolution ?? (origin === "conflict" ? this.priority : origin)) === "right" ? right : left;
   }
 
   private alignControls(base: Map<string, Element>, side: Map<string, Element>, location: Location): Map<string, Element> {
@@ -315,10 +330,14 @@ class Merge {
   ): string {
     const node = left ?? right ?? base;
     if (!node || (same(base, left) && same(base, right))) return raw(left);
+    const roles = this.metadata === "Rights";
+    const canCreateCollection = roles ? node.tag.local === "object" && parent?.parent === "Rights" &&
+      !!metadataMember(node, "Rights") : this.collection(node.tag.local) || (!this.metadata && !parent);
     if (!base && left && right && (left.children.length || right.children.length) &&
-        node.tag.uri === (this.metadata ? metadataNamespace : namespace) && left.attributes === right.attributes &&
+        node.tag.uri === (roles ? rightsNamespace : this.metadata ? metadataNamespace : namespace) &&
+        left.attributes === right.attributes &&
         left.tag.name === right.tag.name && left.tag.uri === right.tag.uri &&
-        (this.collection(node.tag.local) || (!this.metadata && !parent)) &&
+        canCreateCollection &&
         !left.gaps.some((gap) => gap.trim()) && !right.gaps.some((gap) => gap.trim())) {
       // Both sides created the same container. Its members have no common version.
       base = { ...left, children: [], gaps: [""], signature: "" };
@@ -331,9 +350,12 @@ class Merge {
         names: nodes.map((item) => item?.tag.attributes.name?.value ?? null) as Versions<string | null>,
         ids: nodes.map((item) => item?.tag.attributes.id?.value ?? null) as Versions<string | null>,
       } : parent?.subject;
+    const roleGroup = roles && parent?.parent === "Rights"
+      ? node.tag.local === "object" ? ["Объекты"]
+        : node.tag.local === "restrictionTemplate" ? ["Шаблоны ограничений"] : [] : [];
     const location: Location = {
       keys: [...parent?.keys ?? [], part],
-      labels: [...parent?.labels ?? [], this.title(node, parent?.parent ?? "")],
+      labels: [...parent?.labels ?? [], ...roleGroup, this.title(node, parent?.parent ?? "")],
       parent: node.tag.local,
       subject,
     };
@@ -342,15 +364,17 @@ class Merge {
     const kind = !base ? "add" : !left || !right ? "remove" : "edit";
     const typeDescription = node.tag.uri === namespace && node.tag.local === "Type" &&
       (parent?.parent === "Attribute" || parent?.parent === "Parameter");
-    if (!base || !left || !right || typeDescription || !nodes.some((item) => item?.children.length) ||
+    const atomicRight = roles && node.tag.uri === rightsNamespace &&
+      ["right", "restrictionTemplate"].includes(node.tag.local);
+    if (!base || !left || !right || typeDescription || atomicRight || !nodes.some((item) => item?.children.length) ||
         nodes.some((item, index) => item && (item.tag.name !== node.tag.name || item.tag.uri !== node.tag.uri ||
           item.gaps.some((gap) => gap.trim()) ||
           namedChildren[index].size !== item.children.length))) {
       const properties: FormProperty[] = [];
       if (nodes.some((item) => item?.children.length || Object.keys(item?.tag.attributes ?? {}).length)) {
-        describeProperties(nodes, [], properties);
+        describeProperties(nodes, [], properties, (child) => this.title(child, node.tag.local));
       }
-      return raw(this.select(nodes, same, summary, location, kind, properties));
+      return raw(this.select(nodes, same, summary, location, kind, properties, roles));
     }
 
     const headerFields = attributeChanges(nodes, []);
@@ -605,7 +629,52 @@ function validate(result: Element, sources: Element[]): string[] {
   return [...new Set(problems)];
 }
 
+function validateRights(root: Element): string[] {
+  const problems: string[] = [];
+  const objects = root.children.filter((node) => node.tag.uri === rightsNamespace && node.tag.local === "object");
+  for (const section of [root, ...objects]) {
+    const keys = new Set<string>();
+    for (const node of section.children) {
+      if (node.tag.uri !== rightsNamespace) continue;
+      const local = node.tag.local;
+      const member = metadataMember(node, section.tag.local);
+      if ((section === root && ["object", "restrictionTemplate"].includes(local) ||
+          section !== root && local === "right") && (!member ||
+            node.children.filter((child) => child.tag.uri === rightsNamespace && child.tag.local === "name").length !== 1)) {
+        problems.push(`Нет однозначного имени записи ${local} в правах роли.`);
+      }
+      if (section !== root && local === "right") {
+        const values = node.children.filter((child) => child.tag.uri === rightsNamespace && child.tag.local === "value");
+        if (values.length !== 1 || !/^(?:true|false|0|1)$/.test(values[0].text.trim())) {
+          problems.push(`Нет однозначного значения права ${member ?? local}.`);
+        }
+      }
+      if (member === undefined && !(section === root && roleFlags.has(local))) continue;
+      const key = `${local}:${member?.toLowerCase() ?? ""}`;
+      if (keys.has(key)) problems.push(`Повтор записи ${member ?? metadataLabels[local]} в правах роли.`);
+      keys.add(key);
+    }
+  }
+  return problems;
+}
+
+function rolePolicyProblems(base: Element | undefined, left: Element | undefined, right: Element | undefined): string[] {
+  if (!base || !left || !right) return [];
+  const entries = (root: Element, types: Set<string>): string[] => root.children
+    .filter((child) => child.tag.uri === rightsNamespace && types.has(child.tag.local))
+    .map((child) => child.signature).sort();
+  if (sameOrder(entries(left, roleFlags), entries(right, roleFlags))) return [];
+  const altered = (side: Element, types: Set<string>): boolean => !sameOrder(entries(base, types), entries(side, types));
+  const assignments = new Set(["object", "restrictionTemplate"]);
+  if ((altered(left, roleFlags) && altered(right, assignments)) ||
+      (altered(right, roleFlags) && altered(left, assignments))) {
+    return ["Одна сторона изменила общие настройки роли, другая изменила права или ограничения. Проверьте совместное действие правок."];
+  }
+  return [];
+}
+
 function validateMetadata(root: Element): string[] {
+  if (root.tag.uri === rightsNamespace) return validateRights(root);
   const problems: string[] = [];
   const object = root.children[0];
   const properties = object.children.find((child) => child.tag.local === "Properties");
@@ -670,7 +739,8 @@ function planXml(
       }
     }
     const problems = metadata ? candidates.flatMap(validateMetadata) : [];
-    if (metadata && new Set(candidates.map((source) => source.children[0].tag.attributes.uuid?.value).filter(Boolean)).size > 1) {
+    if (metadata === "Rights") problems.push(...rolePolicyProblems(base, left, right));
+    else if (metadata && new Set(candidates.map((source) => source.children[0].tag.attributes.uuid?.value).filter(Boolean)).size > 1) {
       problems.push("Версии содержат разные UUID объекта. Проверьте соответствие объектов.");
     }
     if (result) problems.push(...(metadata ? validateMetadata(result) : validate(result, candidates)));

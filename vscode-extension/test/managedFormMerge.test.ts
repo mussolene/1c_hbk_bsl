@@ -247,3 +247,51 @@ test("metadata merge reports competing reorderings and rejects duplicate entries
   assert.match(planMetadataXml("Configuration", base, unrelated, base).problems.join(), /разные UUID/);
   assert.throws(() => planMetadataXml("Subsystem", base, base, base), /ожидается объект метаданных Subsystem/);
 });
+
+const role = (body: string): string => `<Rights xmlns="http://v8.1c.ru/8.2/roles">${body}</Rights>`;
+const roleObject = (name: string, rights: string): string => `<object><name>${name}</name>${rights}</object>`;
+const right = (name: string, value: boolean, restriction = ""): string =>
+  `<right><name>${name}</name><value>${value}</value>${restriction}</right>`;
+const restrict = (condition: string): string =>
+  `<restrictionByCondition><condition>${condition}</condition></restrictionByCondition>`;
+
+test("merges independent rights within one object and the same new object only once", () => {
+  const target = "Catalog.Товары";
+  const base = role(roleObject(target, right("Read", true)));
+  const ours = role(roleObject(target, right("Read", true) + right("View", true)) +
+    roleObject("Catalog.Новый", right("Read", true)));
+  const theirs = role(roleObject(target, right("Read", true) + right("Edit", false)) +
+    roleObject("Catalog.Новый", right("View", true)));
+  const plan = planMetadataXml("Rights", base, ours, theirs);
+  assert.deepEqual(plan.problems, []);
+  assert.equal(plan.xml, role(roleObject(target, right("Read", true) + right("View", true) + right("Edit", false)) +
+    roleObject("Catalog.Новый", right("Read", true) + right("View", true))));
+  assert.ok(plan.changes.some(({ path, origin }) => path.join("/") === "Права роли/Объекты/Catalog.Товары/Edit" && origin === "right"));
+});
+
+test("treats a right and its access condition as one record requiring review", () => {
+  const branch = (value: boolean, condition: string) => role(roleObject("Catalog.Товары", right("Read", value, restrict(condition))));
+  const base = branch(true, "База");
+  const ours = branch(false, "База");
+  const theirs = branch(true, "Входящая");
+  const plan = planMetadataXml("Rights", base, ours, theirs, "merge-incoming");
+  const conflict = plan.changes.find(({ origin }) => origin === "conflict");
+  assert.equal(conflict?.path.at(-1), "Read");
+  assert.equal(conflict?.resolution, undefined);
+  assert.ok(conflict?.properties?.some(({ path }) => path.includes("Ограничение доступа")));
+  assert.equal(planMetadataXml("Rights", base, ours, theirs, "take-incoming").xml, theirs);
+});
+
+test("validates duplicate rights and flags concurrent access and role-default changes", () => {
+  const body = roleObject("Catalog.Товары", right("Read", true));
+  const base = role("<setForNewObjects>false</setForNewObjects>" + body);
+  const ours = base.replace("false", "true");
+  const theirs = base.replace(body, roleObject("Catalog.Товары", right("Read", true) + right("Edit", false)));
+  assert.match(planMetadataXml("Rights", base, ours, theirs).problems.join(), /изменила общие настройки роли/);
+  const duplicates = role(roleObject("Catalog.Товары", right("Read", true) + right("read", false)));
+  assert.match(planMetadataXml("Rights", base, duplicates, base).problems.join(), /Повтор записи/);
+  const template = (condition: string) => role(`<restrictionTemplate><name>Test</name><condition>${condition}</condition></restrictionTemplate>`);
+  assert.equal(planMetadataXml("Rights", template("A"), template("B"), template("C")).changes.find(
+    ({ origin, path }) => origin === "conflict" && path.includes("Шаблоны ограничений"),
+  )?.resolution, undefined);
+});

@@ -82,6 +82,19 @@ HBK добавляет локальные правила `-merge` для `Config
 метаданных 1С**. После применения результата отметьте конфликт разрешённым
 в Git.
 
+### Сравнение прав роли
+
+Команда **Сравнить XML метаданных 1С** открывает `Roles/<Роль>/Ext/Rights.xml`.
+HBK группирует изменения по объекту и операции. Значение права и ограничение
+доступа сравниваются и переносятся вместе. Независимые правки объединяются.
+При расхождении в одном праве или сочетании изменений общих настроек роли
+с правками прав другой стороны проверьте результат вручную в **Merge Editor
+VS Code** либо явно возьмите одну версию целиком.
+
+Локальная защита `-merge` действует для файлов прав после открытия доверенной
+выгрузки. Она сохраняет обе версии, если обе стороны по-разному изменили
+один файл, в том числе при `git merge` из терминала.
+
 ## Рекомендуемые настройки
 
 ```json
@@ -240,6 +253,17 @@ set up local `-merge` rules for the configuration and its subsystems. If both
 sides change the same file differently, open it from Git's conflicts list
 with the HBK command. Mark the conflict resolved in Git after applying the
 result.
+
+### Comparing role rights
+
+Use **Сравнить XML метаданных 1С** on `Roles/<Role>/Ext/Rights.xml`. HBK groups
+changes by object and permission and treats the value and access restriction
+as one record. Conflicting edits to a right, or edits to global role settings
+combined with permission changes from the other side, require review in
+**Merge Editor VS Code** or an explicit choice of one complete version.
+
+After opening the trusted export, the local `-merge` protection also applies
+to role-rights files during terminal `git merge`.
 
 ## Recommended settings
 

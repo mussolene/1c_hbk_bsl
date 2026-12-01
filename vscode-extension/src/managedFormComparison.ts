@@ -36,7 +36,8 @@ export async function protectMetadataMerges(
       const rules = repositories.get(attributes) ?? new Set<string>();
       const prefix = escaped ? `/${escaped}` : "";
       for (const pattern of [escaped ? `${prefix}/**/Ext/Form.xml` : "**/Ext/Form.xml",
-        `${prefix}/Configuration.xml`, `${prefix}/Subsystems/*.xml`, `${prefix}/Subsystems/**/Subsystems/*.xml`]) {
+        `${prefix}/Configuration.xml`, `${prefix}/Subsystems/*.xml`, `${prefix}/Subsystems/**/Subsystems/*.xml`,
+        `${prefix}/Roles/*/Ext/Rights.xml`]) {
         rules.add(`${JSON.stringify(pattern)} -merge`);
       }
       repositories.set(attributes, rules);
@@ -140,6 +141,11 @@ async function versions(uri: vscode.Uri): Promise<FormVersions> {
 function comparisonKind(filename: string): "Form" | MetadataMergeKind | undefined {
   if (path.basename(filename) === "Form.xml") return "Form";
   if (path.basename(filename) === "Configuration.xml") return "Configuration";
+  if (path.basename(filename) === "Rights.xml") {
+    const ext = path.dirname(filename);
+    if (path.basename(ext) === "Ext" && path.basename(path.dirname(path.dirname(ext))) === "Roles") return "Rights";
+    return undefined;
+  }
   if (path.extname(filename) !== ".xml") return;
   let directory = path.dirname(filename);
   while (path.basename(directory) === "Subsystems") {
@@ -157,7 +163,7 @@ export async function openMetadataComparison(
 ): Promise<void> {
   const kind = uri?.scheme === "file" ? comparisonKind(uri.fsPath) : undefined;
   if (!uri || !kind) {
-    void vscode.window.showInformationMessage("Выберите Form.xml, Configuration.xml или XML подсистемы 1С.");
+    void vscode.window.showInformationMessage("Выберите Form.xml, Configuration.xml, XML подсистемы или Rights.xml роли 1С.");
     return;
   }
   if (!vscode.workspace.isTrusted) {
@@ -185,9 +191,10 @@ export async function openMetadataComparison(
     let applyAllowed = conflict && files.working !== null && !open?.isDirty;
     let applying = false;
     const assets = vscode.Uri.joinPath(context.extensionUri, "media", "form-compare");
-    const owner = isForm ? path.basename(path.dirname(path.dirname(uri.fsPath))) : filename;
+    const owner = isForm || kind === "Rights" ? path.basename(path.dirname(path.dirname(uri.fsPath))) : filename;
+    const title = isForm ? "Форма 1С" : kind === "Rights" ? "Права роли" : "Метаданные 1С";
     const panel = vscode.window.createWebviewPanel(
-      "onecHbkBsl.managedFormComparison", `${isForm ? "Форма 1С" : "Метаданные 1С"} · ${owner}`, vscode.ViewColumn.Active,
+      "onecHbkBsl.managedFormComparison", `${title} · ${owner}`, vscode.ViewColumn.Active,
       { enableScripts: true, localResourceRoots: [assets] },
     );
     const asset = (...segments: string[]): string =>
@@ -202,7 +209,7 @@ export async function openMetadataComparison(
         changes: plan.changes, problems: plan.problems,
       };
     };
-    const data = Buffer.from(JSON.stringify({ ...panelState(), mergeModes, isForm, filename })).toString("base64");
+    const data = Buffer.from(JSON.stringify({ ...panelState(), mergeModes, isForm, kind, filename })).toString("base64");
     panel.webview.onDidReceiveMessage(async (message: unknown) => {
       if (!message || typeof message !== "object" || !("type" in message) || applying) return;
       const notify = (text: string): Thenable<boolean> => panel.webview.postMessage({ type: "notice", text });

@@ -15,6 +15,7 @@
   const resolvedOrigin = (change) => change.origin === "conflict"
     ? view.wholeSide ?? change.resolution ?? "conflict" : change.origin;
   const sections = view.isForm ? ["Свойства формы", "Реквизиты", "Элементы", "Команды", "События", "Параметры"]
+    : view.kind === "Rights" ? ["Общие настройки", "Объекты", "Шаблоны ограничений"]
     : ["Свойства", "Дочерние объекты", "Внутренние идентификаторы"];
 
   function element(tag, className, text) {
@@ -32,7 +33,7 @@
   }
 
   const header = element("header", "review-header");
-  const subject = view.isForm ? "формы" : "метаданных";
+  const subject = view.isForm ? "формы" : view.kind === "Rights" ? "прав роли" : "метаданных";
   header.append(element("h1", "", view.conflict ? `Объединение ${subject}` : `Изменения ${subject}`));
   const status = element("p", "status");
   status.setAttribute("role", "status");
@@ -106,7 +107,7 @@
   host.append(header, layout);
 
   function visiblePath(change) {
-    const path = change.path.slice(view.isForm ? 1 : 2);
+    const path = change.path.slice(view.isForm || view.kind === "Rights" ? 1 : 2);
     if (!path.length) return [sections[0]];
     if (!sections.includes(path[0])) {
       path.unshift(sections[0]);
