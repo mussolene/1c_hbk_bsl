@@ -29,6 +29,7 @@ pip install onec-hbk-bsl
 | Проверить проект | `onec-hbk-bsl check .` |
 | Исправить безопасные нарушения | `onec-hbk-bsl check . --fix` |
 | Отформатировать файлы | `onec-hbk-bsl format .` |
+| Проверить форматирование | `onec-hbk-bsl format . --check` |
 | Показать правила | `onec-hbk-bsl rules` |
 | Создать конфигурацию | `onec-hbk-bsl init` |
 | Запустить Language Server | `onec-hbk-bsl lsp` |
@@ -36,6 +37,11 @@ pip install onec-hbk-bsl
 | Управлять индексом | `onec-hbk-bsl index --status` |
 
 Используйте `onec-hbk-bsl <команда> --help` для полного списка параметров.
+
+`format --check` показывает, какие файлы изменил бы форматтер. Обычный
+`format` записывает результат и оставляет один перевод строки в конце
+файла с кодом или комментариями. `check --diff` запускает диагностику
+изменённых файлов.
 
 При первом открытии индекса со старой схемой HBK автоматически переносит пути
 файлов в единую таблицу и уплотняет базу. Символы, вызовы и метаданные сохраняются.
@@ -214,6 +220,7 @@ published in [GitHub Releases](https://github.com/mussolene/1c_hbk_bsl/releases)
 | Check a project | `onec-hbk-bsl check .` |
 | Apply safe fixes | `onec-hbk-bsl check . --fix` |
 | Format files | `onec-hbk-bsl format .` |
+| Check formatting | `onec-hbk-bsl format . --check` |
 | List rules | `onec-hbk-bsl rules` |
 | Create a configuration | `onec-hbk-bsl init` |
 | Start the Language Server | `onec-hbk-bsl lsp` |
@@ -221,6 +228,10 @@ published in [GitHub Releases](https://github.com/mussolene/1c_hbk_bsl/releases)
 | Inspect the index | `onec-hbk-bsl index --status` |
 
 Run `onec-hbk-bsl <command> --help` for the complete option list.
+
+`format --check` reports which files formatting would change. Running
+`format` writes the result and leaves one final line ending in files with
+code or comments. `check --diff` runs diagnostics on changed files.
 
 When HBK first opens an index with the old schema, it automatically moves
 source paths into one table and compacts the database. Symbols, calls, and

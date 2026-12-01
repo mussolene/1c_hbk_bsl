@@ -95,14 +95,12 @@ HBK сопоставляет дочерние объекты по типу и и
 | `AdditionalIndexes.xml` | Индексы по ID. Изменения одного индекса с двух сторон требуют проверки |
 | `ScheduledJobs/*/Ext/Schedule.xml` | Расписание целиком. Изменения с двух сторон требуют проверки |
 
-Для общего структурного слияния объектов метаданных требуется проверка
-переименований и ссылок между файлами. `ClientApplicationInterface.xml`
-содержит дерево панелей, а табличные `Template.xml` используют
-позиционные ссылки.
-`Flowchart.xml` описывает схему бизнес-процесса и связан с файлами её
-элементов, а `Help.xml` перечисляет отдельные HTML-страницы. Эти форматы
-пока открываются обычными средствами VS Code. Платформа формирует
-`ConfigDumpInfo.xml` при выгрузке.
+Структурное слияние рассчитано на перечисленные файлы иерархической
+выгрузки. Для XML-описаний справочников, документов, регистров и других
+объектов, табличных макетов, `ClientApplicationInterface.xml`,
+`Flowchart.xml`, `Help.xml`, `Picture.xml` и `WSDefinition.xml` действуют
+обычные правила Git. Они же действуют для `Form.bin` и линейной выгрузки.
+`ConfigDumpInfo.xml` формируется Конфигуратором при выгрузке.
 
 ### Сравнение прав роли
 
@@ -206,8 +204,10 @@ git config --local onec-hbk.xmlMergeDriver false
 Отступы при форматировании в VS Code задаёт редактор через `editor.tabSize`
 и `editor.insertSpaces`. Для одинакового форматирования в CLI и редакторе
 согласуйте эти значения с `indent-size` и `insert-spaces` в TOML.
-При форматировании всего документа форматтер оставляет один завершающий
-перевод строки после последней строки кода, сохраняя стиль LF или CRLF.
+При форматировании всего документа HBK оставляет один перевод строки в
+конце файла с кодом или комментариями, сохраняя стиль LF или CRLF.
+Форматирование выделения и режим `editor.formatOnSaveMode: "modifications"`
+сохраняют наличие или отсутствие перевода строки в конце файла.
 
 Сообщение в панели Problems содержит конкретную причину срабатывания, например
 имя устаревшего метода и рекомендуемую замену. Повторения с одинаковыми кодом и
@@ -332,6 +332,12 @@ The HBK command and local merge protection also cover
 `HomePageWorkArea.xml`, `Predefined.xml`, exchange plan `Ext/Content.xml`,
 `AdditionalIndexes.xml`, and scheduled job `Ext/Schedule.xml`.
 
+Structural merging is limited to the supported files in hierarchical
+exports. Regular Git rules apply to individual metadata descriptors,
+spreadsheet templates, `ClientApplicationInterface.xml`, `Flowchart.xml`,
+`Help.xml`, `Picture.xml`, `WSDefinition.xml`, `Form.bin`, and linear exports.
+Designer generates `ConfigDumpInfo.xml` during export.
+
 ### Comparing role rights
 
 Use **Сравнить XML метаданных 1С** on `Roles/<Role>/Ext/Rights.xml`. HBK groups
@@ -400,8 +406,10 @@ server through `BSL_*` variables, which take precedence over TOML.
 VS Code supplies `editor.tabSize` and `editor.insertSpaces` when formatting.
 Match them with TOML's `indent-size` and `insert-spaces` for consistent
 formatting across the CLI and editor.
-Whole-document formatting leaves one final line ending after the last line
-of code and preserves the existing LF or CRLF style.
+Formatting the entire document leaves one final line ending in the existing
+LF or CRLF style when the file contains code or comments. Formatting a selection
+or using `editor.formatOnSaveMode: "modifications"` preserves whether the file
+already has a final line ending.
 
 After changing the server path or diagnostic settings, run
 `Developer: Reload Window`.

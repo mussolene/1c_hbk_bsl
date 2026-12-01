@@ -3061,6 +3061,34 @@ class TestFormatting:
         assert result[0].range.end.line == 2
         assert "Б = 2;" not in result[0].new_text
 
+    @pytest.mark.parametrize("ending", ["", "\n", "\r\n"])
+    def test_range_formatting_preserves_final_line_ending(
+        self, tmp_path, monkeypatch, ending: str
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from lsprotocol.types import Position, Range
+
+        from onec_hbk_bsl.lsp.server import on_range_formatting
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        uri = "file:///test.bsl"
+        last_line = "конецпроцедуры"
+        ls._docs[uri] = "Процедура Тест()" + (ending or "\n") + last_line + ending
+        params = MagicMock()
+        params.text_document.uri = uri
+        params.options.tab_size = 4
+        end = (
+            Position(line=2, character=0) if ending else Position(line=1, character=len(last_line))
+        )
+        params.range = Range(start=Position(line=1, character=0), end=end)
+
+        result = on_range_formatting(ls, params)
+        assert result is not None
+        assert len(result) == 1
+        assert result[0].range.end == end
+        assert result[0].new_text == "КонецПроцедуры" + ending
+
 
 # ---------------------------------------------------------------------------
 # Document Highlight

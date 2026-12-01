@@ -3930,8 +3930,11 @@ def on_range_formatting(
     if end_line < start_line:
         return []
 
-    original_lines = content.splitlines()
-    original_slice = "\n".join(original_lines[start_line : end_line + 1]) + "\n"
+    original_lines = content.splitlines(keepends=True)
+    if start_line >= len(original_lines):
+        return []
+    end_line = min(end_line, len(original_lines) - 1)
+    original_slice = "".join(original_lines[start_line : end_line + 1])
     try:
         formatted_range = default_formatter.format_range(
             content,
@@ -3943,13 +3946,22 @@ def on_range_formatting(
     except Exception as exc:
         logger.error("LSP: range formatting failed for %s: %s", uri, exc)
         return None
+    last_line = original_lines[end_line]
+    if last_line.endswith(("\r", "\n")):
+        end = Position(line=end_line + 1, character=0)
+    else:
+        formatted_range = formatted_range.removesuffix("\n")
+        end = Position(line=end_line, character=utf16_len(last_line))
+    line_ending = _re.search(r"\r\n|\r|\n", original_slice)
+    if line_ending and line_ending[0] != "\n":
+        formatted_range = formatted_range.replace("\n", line_ending[0])
     if formatted_range == original_slice:
         return []
     return [
         TextEdit(
             range=Range(
                 start=Position(line=start_line, character=0),
-                end=Position(line=end_line + 1, character=0),
+                end=end,
             ),
             new_text=formatted_range,
         )

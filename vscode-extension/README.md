@@ -38,6 +38,11 @@ VSIX для macOS Apple Silicon, macOS Intel, Linux x64 и Windows x64. В VSIX 
 | Assistance | Hover, completion, signature help, inlay hints |
 | Highlighting | TextMate grammar и semantic tokens |
 
+Полное форматирование оставляет один перевод строки в конце файла с кодом
+или комментариями.
+Форматирование выделения и изменённых строк сохраняет исходное состояние
+конца файла.
+
 ## Дерево конфигураций и расширений
 
 Панель **Конфигурации 1С** автоматически появляется в Проводнике,
