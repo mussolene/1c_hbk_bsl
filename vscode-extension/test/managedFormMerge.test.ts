@@ -208,6 +208,76 @@ const metadata = (kind: MetadataMergeKind, children: string, properties = "<Name
   + `<${kind} uuid="${uuid}"><Properties>${properties}</Properties><ChildObjects>${children}</ChildObjects></${kind}>`
   + '</MetaDataObject>';
 
+const subscription = (source = '<v8:Type>cfg:DocumentObject.Order</v8:Type>', event = "BeforeWrite",
+  handler = "CommonModule.Events.BeforeWrite", comment = "Base"): string =>
+  metadata("EventSubscription", "", `<Name>Subscription</Name><Comment>${comment}</Comment>`
+    + `<Source xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config">${source}</Source>`
+    + `<Event>${event}</Event><Handler>${handler}</Handler>`);
+
+test("event subscriptions keep the source, event and handler together", () => {
+  const base = subscription();
+  const sourceEdit = subscription('<v8:TypeSet>cfg:DocumentObject</v8:TypeSet>');
+  const eventEdit = subscription(undefined, "OnWrite");
+  const handlerEdit = subscription(undefined, undefined, "CommonModule.OtherEvents.BeforeWrite");
+  const unrelated = subscription(undefined, undefined, undefined, "New comment");
+  for (const [left, right] of [[sourceEdit, eventEdit], [eventEdit, handlerEdit], [sourceEdit, handlerEdit]]) {
+    for (const mode of ["merge-main", "merge-incoming"] as const) {
+      assert.match(planMetadataXml("EventSubscription", base, left, right, mode).problems.join(), /связку источника/);
+    }
+    assert.deepEqual(planMetadataXml("EventSubscription", base, left, right, "take-incoming").problems, []);
+  }
+  const independent = planMetadataXml("EventSubscription", base, sourceEdit, unrelated);
+  assert.deepEqual(independent.problems, []);
+  assert.equal(independent.xml, sourceEdit.replace(">Base<", ">New comment<"));
+  const same = planMetadataXml("EventSubscription", base, sourceEdit, sourceEdit.replace(">Base<", ">New comment<"));
+  assert.deepEqual(same.problems, []);
+});
+
+test("rejects repeated sources, missing subscription settings and unrelated metadata UUIDs", () => {
+  const base = subscription();
+  const duplicate = subscription("<v8:Type>cfg:DocumentObject.Order</v8:Type><v8:Type>cfg:DocumentObject.order</v8:Type>");
+  assert.match(planMetadataXml("EventSubscription", base, duplicate, base).problems.join(), /Повтор источника/);
+  assert.match(planMetadataXml("EventSubscription", base, subscription(""), base).problems.join(), /Укажите источник/);
+  assert.match(planMetadataXml("EventSubscription", base, subscription(undefined, ""), base).problems.join(), /Событие/);
+  const unrelated = base.replace('uuid="11111111-1111-1111-1111-111111111111"', 'uuid="22222222-2222-2222-2222-222222222222"');
+  assert.match(planMetadataXml("EventSubscription", base, unrelated, base).problems.join(), /разные UUID/);
+});
+
+const commonAttributeItem = (ref: string, use = "Use", condition = ""): string =>
+  `<xr:Item><xr:Metadata>${ref}</xr:Metadata><xr:Use>${use}</xr:Use><xr:ConditionalSeparation>${condition}</xr:ConditionalSeparation></xr:Item>`;
+
+test("common attributes merge independent membership entries by reference and hold edits to the same entry", () => {
+  const first = commonAttributeItem("Catalog.First");
+  const second = commonAttributeItem("Catalog.Second");
+  const descriptor = (items: string): string => metadata("CommonAttribute", "", `<Name>Common</Name><Content>${items}</Content>`);
+  const base = descriptor(first + second);
+  const firstChanged = commonAttributeItem("Catalog.First", "DontUse");
+  const secondChanged = commonAttributeItem("Catalog.Second", "DontUse");
+  const independent = planMetadataXml("CommonAttribute", base, descriptor(firstChanged + second), descriptor(first + secondChanged));
+  assert.deepEqual(independent.problems, []);
+  assert.equal(independent.xml, descriptor(firstChanged + secondChanged));
+  const collision = planMetadataXml("CommonAttribute", base, descriptor(firstChanged + second),
+    descriptor(commonAttributeItem("Catalog.First", "Use", "Constant.Condition") + second));
+  assert.ok(collision.changes.some((change) => change.origin === "conflict" && change.resolution === undefined
+    && change.path.at(-1) === "Catalog.First"));
+  assert.match(planMetadataXml("CommonAttribute", base, descriptor(first + commonAttributeItem("catalog.first")), base)
+    .problems.join(), /Повтор объекта в составе/);
+});
+
+test("common attributes hold divergent separation settings and changes in related membership", () => {
+  const base = metadata("CommonAttribute", "", "<Name>Common</Name><Comment>Base</Comment>"
+    + `<Content>${commonAttributeItem("Catalog.First")}</Content><DataSeparation>Separate</DataSeparation>`
+    + "<ConditionalSeparation>Constant.Old</ConditionalSeparation><AutoUse>Use</AutoUse>");
+  const separation = base.replace("Constant.Old", "Constant.New");
+  const differentRule = base.replace(">Separate<", ">DontUse<");
+  const membership = base.replace("<xr:Use>Use", "<xr:Use>DontUse");
+  assert.match(planMetadataXml("CommonAttribute", base, separation, differentRule).problems.join(),
+    /по-разному изменили настройки разделения/);
+  assert.match(planMetadataXml("CommonAttribute", base, separation, membership).problems.join(),
+    /пересекается с правками состава/);
+  assert.deepEqual(planMetadataXml("CommonAttribute", base, separation, base.replace(">Base<", ">Comment<")).problems, []);
+});
+
 const objectMember = (kind: "Attribute" | "TabularSection" | "EnumValue" | "Dimension" | "Resource",
   id: number, name: string, properties = "", children = ""): string =>
   `<${kind} uuid="00000000-0000-0000-0000-${String(id).padStart(12, "0")}">`

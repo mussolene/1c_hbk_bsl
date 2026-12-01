@@ -49,7 +49,8 @@ Windows x64.
 Закрытые объекты и реквизиты отмечены штатным значком замка 1С.
 Если поставщики задают разные правила, дерево сообщает об этом. При отсутствии
 записи или распознанного формата подпись о поддержке скрыта. Замок отражает
-правило редактирования. Совпадение содержимого с поставщиком проверяется отдельно.
+правило редактирования. Слияние Git выполняется независимо от этой индикации.
+Совпадение содержимого с поставщиком проверяется отдельно.
 
 ### Сравнение и объединение управляемых форм
 
@@ -62,14 +63,16 @@ Windows x64.
 Для всей формы выберите один из четырёх режимов: объединить с приоритетом
 основной или входящей версии, оставить основную целиком или взять входящую
 целиком. При структурном объединении сохраняются независимые правки обеих
-сторон. Приоритет применяется к конфликтующим изменениям. **Применить к
+сторон. Приоритет помогает выбрать значение при конфликте свойства.
+Неоднозначные ссылки и ошибки структуры требуют исправления. **Применить к
 Form.xml** записывает проверенный результат. Отметка о разрешении конфликта
 в Git делается отдельно. Для перехода в стандартный редактор используйте
 кнопку **Merge Editor VS Code**.
 
-Если для клона подключён драйвер HBK, Git использует его для
-`Ext/Form.xml`. Он проверяет структуру и ID перед записью результата.
-Неоднозначные изменения остаются в списке конфликтов Git.
+ID реквизитов, команд, элементов и параметров проверяются по отдельным
+группам. При коллизии HBK может перенумеровать новый входящий реквизит,
+команду или элемент, если входящий XML не содержит возможной ссылки на
+старый ID. Неоднозначные коллизии остаются конфликтами.
 
 ### Сравнение и объединение XML конфигурации и подсистем
 
@@ -122,6 +125,19 @@ HBK и локальный Git-драйвер обрабатывают
 распределённой информационной базы. Состав обмена по-прежнему
 сравнивается отдельно в `ExchangePlans/<Имя>/Ext/Content.xml`.
 
+### Слияние XML подписок на события и общих реквизитов
+
+HBK и локальный Git-драйвер обрабатывают `EventSubscriptions/<Имя>.xml` и
+`CommonAttributes/<Имя>.xml`. Источник, событие и обработчик подписки
+связаны. Если ветки по-разному изменили эту связку, результат требует
+разрешения. Повторяющиеся ссылки на источники также блокируют слияние.
+
+Записи состава общего реквизита сопоставляются по ссылке на объект
+метаданных. Независимые записи объединяются, повтор ссылки и разные правки
+одной записи требуют проверки. Разные настройки разделения данных и
+пересечение их правок с изменениями состава, типа или автоиспользования
+также оставляют конфликт.
+
 ### Командный интерфейс и другие XML метаданных
 
 В `CommandInterface.xml` и `MainSectionCommandInterface.xml` команда
@@ -142,8 +158,8 @@ HBK и локальный Git-драйвер обрабатывают
 | `ScheduledJobs/*/Ext/Schedule.xml` | Расписание целиком. Изменения с двух сторон требуют проверки |
 
 Структурное слияние рассчитано на перечисленные файлы иерархической
-выгрузки. Для XML-описаний регистров бухгалтерии, регистров расчёта и других пока неподдерживаемых
-объектов, табличных макетов, `ClientApplicationInterface.xml`,
+выгрузки. Для XML-описаний регистров бухгалтерии и расчёта,
+табличных макетов, `ClientApplicationInterface.xml`,
 `Flowchart.xml`, `Help.xml`, `Picture.xml` и `WSDefinition.xml` действуют
 обычные правила Git. Они же действуют для `Form.bin` и линейной выгрузки.
 `ConfigDumpInfo.xml` формируется Конфигуратором при выгрузке.
@@ -183,8 +199,10 @@ HBK группирует изменения по объекту и операц�
   VS Code. Ему нужны установленные VS Code и HBK.
 - **Отмена** закрывает диалог до запуска слияния и сохраняет текущие настройки клона.
 
+Git вызывает драйвер для файлов, которые требуют слияния содержимого.
 Драйвер записывает однозначный результат. При конфликте или ошибке структуры
-Git сохраняет версии для редакторов слияния HBK и VS Code.
+Git сохраняет версии для редакторов слияния HBK и VS Code. Односторонние
+правки и слияние в режиме fast-forward могут применяться без вызова драйвера.
 
 Из палитры команд VS Code выберите **1C HBK BSL: Включить драйвер слияния XML 1С**
 или **1C HBK BSL: Отключить драйвер слияния XML 1С**. Настройка выбранного
@@ -342,7 +360,8 @@ the file into memory through VS Code's built-in Git extension and matches
 rules by metadata UUID. Conflicting supplier rules have a distinct status.
 Locked objects and attributes show the original 1C padlock icon.
 Missing or unrecognized support data leaves the label hidden. The lock
-shows the editing rule. Vendor content comparison is separate.
+shows the editing rule. Git merges proceed independently of the indicator.
+Vendor content comparison is separate.
 
 ### Comparing and merging managed forms
 
@@ -354,14 +373,16 @@ and XML fragments.
 
 Choose one mode for the whole form: merge with priority for either side
 or take either side in full. A structural merge keeps independent changes
-from both sides and uses the selected priority for conflicting edits.
+from both sides and uses the selected priority for eligible property conflicts.
+Ambiguous references and structural errors require correction.
 **Применить к Form.xml** writes the validated result. Mark the conflict
 resolved separately in Git. **Merge Editor VS Code** opens the standard
 merge editor.
 
-When the HBK driver is enabled for the clone, Git uses it for
-`Ext/Form.xml`. The driver checks structure and IDs
-and leaves ambiguous changes as Git conflicts.
+HBK checks attribute, command, control, and parameter IDs in separate
+scopes. It can assign a free ID to a new incoming attribute, command, or
+control if the incoming XML has no potential reference to its original ID.
+Ambiguous ID collisions remain conflicts.
 
 ### Comparing and merging configuration and subsystem XML
 
@@ -410,6 +431,18 @@ with a changed additional-values catalog requires review. Including
 configuration extensions requires a distributed infobase. Exchange plan
 membership is compared separately in `ExchangePlans/<Name>/Ext/Content.xml`.
 
+### Merging event subscriptions and common attributes
+
+HBK and the local Git driver handle `EventSubscriptions/<Name>.xml` and
+`CommonAttributes/<Name>.xml`. An event subscription's source, event, and
+handler are linked. Divergent changes to the combination or duplicate
+sources require resolution.
+
+Common attribute membership matches entries by metadata reference.
+Independent entries merge, while duplicate references and competing edits
+to one entry require review. Divergent data separation settings or changes
+that intersect with membership, type, or automatic use also require review.
+
 ### Command interface and other metadata XML
 
 For `CommandInterface.xml` and `MainSectionCommandInterface.xml`, HBK shows
@@ -424,8 +457,8 @@ The HBK command and local merge protection also cover
 
 Structural merging is limited to the supported files in hierarchical
 exports. Regular Git rules apply to unsupported metadata descriptors such as
-accounting or calculation registers,
-spreadsheet templates, `ClientApplicationInterface.xml`, `Flowchart.xml`,
+accounting or calculation registers, spreadsheet templates,
+`ClientApplicationInterface.xml`, `Flowchart.xml`,
 `Help.xml`, `Picture.xml`, `WSDefinition.xml`, `Form.bin`, and linear exports.
 Designer generates `ConfigDumpInfo.xml` during export.
 
@@ -451,7 +484,9 @@ In a trusted Designer export, use **HBK: Объединить ветку с пр
 to choose a branch and enable the driver once or for the local clone.
 **Отмена** closes the dialog before the merge starts.
 The per-clone mode also applies to ordinary terminal `git merge` with
-VS Code closed while VS Code and HBK remain installed. To disable it,
+VS Code closed while VS Code and HBK remain installed. Git calls the driver
+for files that require a content merge. One-sided changes and fast-forward
+merges may bypass it. To disable the driver,
 use **1C HBK BSL: Отключить драйвер слияния XML 1С** in the Command Palette,
 or run `git config --local onec-hbk.xmlMergeDriver false` and refresh the
 configuration tree. Use **1C HBK BSL: Включить драйвер слияния XML 1С** to

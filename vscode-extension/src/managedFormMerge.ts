@@ -49,12 +49,18 @@ export const objectMetadataDirectories = {
   Catalogs: "Catalog", Documents: "Document", Enums: "Enum",
   InformationRegisters: "InformationRegister", AccumulationRegisters: "AccumulationRegister",
   ChartsOfCharacteristicTypes: "ChartOfCharacteristicTypes", ExchangePlans: "ExchangePlan",
+  EventSubscriptions: "EventSubscription", CommonAttributes: "CommonAttribute",
 } as const;
 type ObjectMetadataKind = typeof objectMetadataDirectories[keyof typeof objectMetadataDirectories];
 export type MetadataMergeKind = "Configuration" | "Subsystem" | "Rights" | ExternalMetadataKind | ObjectMetadataKind;
 export const objectMetadataKinds: ReadonlySet<string> = new Set(Object.values(objectMetadataDirectories));
 const objectFieldKinds = new Set(["Attribute", "TabularSection", "Dimension", "Resource"]);
 const objectChildKinds = new Set([...objectFieldKinds, "Command", "EnumValue"]);
+const subscriptionSettings = ["Source", "Event", "Handler"];
+const separationSettings = [
+  "DataSeparation", "SeparatedDataUse", "DataSeparationValue", "DataSeparationUse", "ConditionalSeparation",
+  "UsersSeparation", "AuthenticationSeparation", "ConfigurationExtensionsSeparation",
+];
 export function comparisonKind(filename: string): "Form" | MetadataMergeKind | undefined {
   const basename = path.basename(filename);
   const ext = path.dirname(filename);
@@ -279,6 +285,12 @@ function metadataMember(node: Element, parent: string): string | undefined {
     if (local === "AdditionalIndex" && parent === "AdditionalIndexes") return node.tag.attributes.id?.value;
   }
   if (node.tag.uri === readableNamespace && local === "Value" && parent === "Visibility") return name(node) || undefined;
+  if (node.tag.uri === readableNamespace && local === "Item" && parent === "Content" && node.children.length) {
+    return childText(node, "Metadata");
+  }
+  if (node.tag.uri === coreNamespace && parent === "Source" && (local === "Type" || local === "TypeSet")) {
+    return node.text.trim() || undefined;
+  }
   if (node.tag.uri === predefinedNamespace && local === "Item" && ["PredefinedData", "ChildItems"].includes(parent)) {
     return node.tag.attributes.id?.value;
   }
@@ -327,6 +339,10 @@ const metadataLabels: Record<string, string> = {
   ChartOfCharacteristicTypes: "План видов характеристик", CharacteristicExtValues: "Дополнительные значения характеристик",
   ExchangePlan: "План обмена", DistributedInfoBase: "Распределённая информационная база",
   IncludeConfigurationExtensions: "Включать расширения конфигурации",
+  EventSubscription: "Подписка на событие", CommonAttribute: "Общий реквизит",
+  Source: "Источник", Event: "Событие", Handler: "Обработчик",
+  AutoUse: "Автоиспользование", DataSeparation: "Разделение данных",
+  Use: "Использование", ConditionalSeparation: "Условное разделение",
   Properties: "Свойства", ChildObjects: "Дочерние объекты", Content: "Состав подсистемы",
   DefaultRoles: "Роли по умолчанию", InternalInfo: "Внутренние идентификаторы",
   Name: "Имя", Synonym: "Синоним", Comment: "Комментарий",
@@ -484,6 +500,7 @@ class Merge {
     if (member && parent === "CommandsOrder") return [name(node), childText(node, "CommandGroup")].filter(Boolean).join(" · ");
     if (member && node.tag.uri === predefinedNamespace) return childText(node, "Name") ?? member;
     if (member && node.tag.local === "AdditionalIndex") return childText(node, "Name") ?? member;
+    if (this.metadata === "CommonAttribute" && parent === "Properties" && node.tag.local === "Content") return "Состав объектов";
     if (member && node.tag.uri === rightsNamespace && node.tag.local === "restrictionByCondition") {
       const fields = restrictionFields(node);
       return fields.length ? `Ограничение доступа (${fields.join(", ")})` : metadataLabels.restrictionByCondition;
@@ -595,9 +612,12 @@ class Merge {
     const atomicComposition = this.metadata === compositionRoot && parent?.parent === compositionRoot &&
       ["parameter", "settingsVariant"].includes(node.tag.local);
     const atomicObject = this.objectMetadata && node.tag.uri === metadataNamespace &&
-      (node.tag.local === "InternalInfo" || node.tag.local === "Type" && parent?.parent === "Properties");
+      (node.tag.local === "InternalInfo" || parent?.parent === "Properties" &&
+        (node.tag.local === "Type" || this.metadata === "EventSubscription" && node.tag.local === "Source"));
+    const atomicMembership = this.metadata === "CommonAttribute" && node.tag.uri === readableNamespace &&
+      node.tag.local === "Item" && parent?.parent === "Content";
     if (!base || !left || !right || typeDescription || atomicRight || atomicExternal || atomicComposition || atomicObject ||
-        node.opaque || !nodes.some((item) => item?.children.length) ||
+        atomicMembership || node.opaque || !nodes.some((item) => item?.children.length) ||
         nodes.some((item, index) => item && (item.tag.name !== node.tag.name || item.tag.uri !== node.tag.uri ||
           item.gaps.some((gap) => gap.trim()) ||
           namedChildren[index].size !== item.children.length))) {
@@ -605,7 +625,7 @@ class Merge {
       if (nodes.some((item) => item?.children.length || Object.keys(item?.tag.attributes ?? {}).length)) {
         describeProperties(nodes, [], properties, (child) => this.title(child, node.tag.local));
       }
-      return raw(this.select(nodes, same, summary, location, kind, properties, roles || !!external || atomicObject));
+      return raw(this.select(nodes, same, summary, location, kind, properties, roles || !!external || atomicObject || atomicMembership));
     }
 
     const headerFields = attributeChanges(nodes, []);
@@ -956,6 +976,43 @@ function combinedCharacteristicSettings(base: Element, left: Element, right: Ele
   return original !== main && original !== incoming && merged !== main && merged !== incoming;
 }
 
+function mergeSettings(root: Element, fields: readonly string[]): string[] {
+  const properties = root.children[0].children.find((node) =>
+    node.tag.uri === metadataNamespace && node.tag.local === "Properties");
+  return fields.map((field) => properties?.children.find((node) =>
+    node.tag.uri === metadataNamespace && node.tag.local === field)?.signature ?? "");
+}
+
+function linkedMetadataProblem(
+  kind: "EventSubscription" | "CommonAttribute", base: Element, left: Element, right: Element, result: Element,
+): string | undefined {
+  const event = kind === "EventSubscription";
+  const fields = event ? subscriptionSettings : separationSettings;
+  const [original, main, incoming] = [base, left, right].map((root) => mergeSettings(root, fields));
+  const mainChanged = !sameOrder(original, main);
+  const incomingChanged = !sameOrder(original, incoming);
+  if (event) {
+    return mainChanged && incomingChanged && !sameOrder(main, incoming)
+      ? "Обе стороны по-разному изменили связку источника, события и обработчика подписки." : undefined;
+  }
+  if (mainChanged && incomingChanged && !sameOrder(main, incoming)) {
+    return "Обе стороны по-разному изменили настройки разделения данных общего реквизита.";
+  }
+  if (mainChanged || incomingChanged) {
+    const dependencies = ["Content", "AutoUse", "Type"];
+    const baseline = mergeSettings(base, dependencies);
+    if ((mainChanged && !sameOrder(baseline, mergeSettings(right, dependencies))) ||
+        (incomingChanged && !sameOrder(baseline, mergeSettings(left, dependencies)))) {
+      const combined = [...fields, ...dependencies];
+      const merged = mergeSettings(result, combined);
+      if (!sameOrder(merged, mergeSettings(left, combined)) && !sameOrder(merged, mergeSettings(right, combined))) {
+        return "Изменение разделения данных пересекается с правками состава, типа или автоиспользования общего реквизита.";
+      }
+    }
+  }
+  return undefined;
+}
+
 function validateMetadata(root: Element): string[] {
   if (root.tag.uri === rightsNamespace) return validateRights(root);
   if (root.tag.uri === compositionNamespace) return validateDataComposition(root);
@@ -970,6 +1027,38 @@ function validateMetadata(root: Element): string[] {
     }
     const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
     if (!uuidPattern.test(object.tag.attributes.uuid?.value ?? "")) problems.push("У объекта отсутствует корректный UUID.");
+    if (object.tag.local === "EventSubscription" || object.tag.local === "CommonAttribute") {
+      const event = object.tag.local === "EventSubscription";
+      const sectionName = event ? "Source" : "Content";
+      const fields = properties?.children.filter((field) => field.tag.uri === metadataNamespace) ?? [];
+      const sections = fields.filter((field) => field.tag.local === sectionName);
+      if (event) {
+        for (const field of subscriptionSettings.slice(1)) {
+          if (fields.filter((node) => node.tag.local === field).length !== 1 || !properties || !childText(properties, field)) {
+            problems.push(`Укажите одно значение свойства «${metadataLabels[field]}» подписки.`);
+          }
+        }
+        if (sections.length !== 1 || !sections[0].children.length) problems.push("Укажите источник подписки.");
+      } else if (sections.length > 1) {
+        problems.push("Повтор раздела состава общего реквизита.");
+      }
+      const seen = new Set<string>();
+      for (const member of sections.flatMap((section) => section.children)) {
+        const valid = event ? member.tag.uri === coreNamespace && ["Type", "TypeSet"].includes(member.tag.local)
+          : member.tag.uri === readableNamespace && member.tag.local === "Item" &&
+            member.children.filter((field) => field.tag.uri === readableNamespace && field.tag.local === "Metadata").length === 1;
+        const reference = valid ? metadataMember(member, sectionName) : undefined;
+        if (!reference) {
+          problems.push(event ? "Некорректная ссылка в источнике подписки." : "Некорректная ссылка в составе общего реквизита.");
+          continue;
+        }
+        const identity = `${member.tag.local}:${reference.toLowerCase()}`;
+        if (seen.has(identity)) {
+          problems.push(event ? `Повтор источника подписки ${reference}.` : `Повтор объекта в составе общего реквизита ${reference}.`);
+        }
+        seen.add(identity);
+      }
+    }
     const visitMembers = (owner: Element, ownerPath: string): void => {
       const members = owner.children.find((child) => child.tag.local === "ChildObjects" && child.tag.uri === metadataNamespace);
       const names = new Set<string>();
@@ -1126,6 +1215,10 @@ function planXml(
       if (metadata === "ChartOfCharacteristicTypes" && base && left && right &&
           combinedCharacteristicSettings(base, left, right, result)) {
         problems.push("Обе стороны изменили настройки значений характеристик. Проверьте сочетание типа и справочника дополнительных значений.");
+      }
+      if ((metadata === "EventSubscription" || metadata === "CommonAttribute") && base && left && right) {
+        const problem = linkedMetadataProblem(metadata, base, left, right, result);
+        if (problem) problems.push(problem);
       }
     }
     else problems.push(metadata ? "Результат удаляет XML метаданных." : "Результат удаляет файл формы.");
