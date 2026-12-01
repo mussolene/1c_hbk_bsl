@@ -11,6 +11,27 @@ function xml(kind: string, properties: string, children = ""): string {
   </md:MetaDataObject>\n`;
 }
 
+test("retains configuration and inline UUIDs and reads a file object's UUID lazily", async () => {
+  const configId = "a0000000-0000-0000-0000-000000000001";
+  const catalogId = "b0000000-0000-0000-0000-000000000002";
+  const attributeId = "c0000000-0000-0000-0000-000000000003";
+  const { files, reads } = exportFiles({
+    "Configuration.xml": xml("Configuration", "<Name>Тест</Name>", "<Catalog>Номенклатура</Catalog>")
+      .replace("<md:Configuration>", `<md:Configuration uuid="${configId}">`),
+    "Catalogs/Номенклатура.xml": xml("Catalog", "<Name>Номенклатура</Name>",
+      `<Attribute uuid="${attributeId}"><Properties><Name>Код</Name></Properties></Attribute>`)
+      .replace("<md:Catalog>", `<md:Catalog uuid="${catalogId.toUpperCase()}">`),
+  });
+  const root = await loadConfigurationTree(files, "test");
+  assert.ok(root);
+  assert.equal(root.uuid, configId);
+  const catalog = await branch(await branch(root, "Справочники"), "Номенклатура");
+  assert.deepEqual(reads, ["Configuration.xml"]);
+  assert.equal(await catalog.readUuid?.(), catalogId);
+  const attribute = await branch(await branch(catalog, "Реквизиты"), "Код");
+  assert.equal(attribute.uuid, attributeId);
+});
+
 function exportFiles(texts: Record<string, string>, paths: string[] = []) {
   const reads: string[] = [];
   const files: ConfigurationFiles = {

@@ -1,7 +1,7 @@
 import { posix as path } from "node:path";
 interface XmlParser {
   ondoctype: () => void;
-  onopentag: (tag: { local: string; uri: string }) => void;
+  onopentag: (tag: { local: string; uri: string; attributes: Record<string, { value: string }> }) => void;
   ontext: (text: string) => void;
   oncdata: (text: string) => void;
   onclosetag: () => void;
@@ -25,6 +25,7 @@ export interface DirectoryEntry {
 
 interface XmlElement {
   tag: string;
+  uuid?: string;
   text: string;
   children: XmlElement[];
 }
@@ -34,8 +35,8 @@ function metadataPayload(xml: string): XmlElement | undefined {
   let root: XmlElement | undefined;
   const parser = sax.parser(true, { xmlns: true, strictEntities: true });
   parser.ondoctype = () => { throw new Error("DTD is unsupported"); };
-  parser.onopentag = ({ local, uri }) => {
-    const element = { tag: local, text: "", children: [] };
+  parser.onopentag = ({ local, uri, attributes }) => {
+    const element = { tag: local, uuid: attributes.uuid?.value.toLowerCase(), text: "", children: [] };
     const parent = stack.at(-1);
     if (parent) {
       parent.children.push(element);
@@ -209,6 +210,8 @@ export interface ConfigurationNode {
   metadataKind?: string;
   icon?: string;
   file?: string;
+  uuid?: string;
+  readUuid?: () => Promise<string | undefined>;
   moduleFile?: (kind: ModuleKind) => Promise<string | undefined>;
   children?: () => Promise<ConfigurationNode[]>;
 }
@@ -310,6 +313,7 @@ class ConfigurationTree {
     const children = this.groups(payload, directory, key);
     return {
       key, label: name, kind: "object", metadataKind: payload.tag,
+      uuid: payload.uuid,
       description: this.extension ? (belongsToBase(payload) ? "Заимствованный" : "Собственный") : undefined,
       children: children.length ? async () => {
         if (payload.tag === "TabularSection") {
@@ -327,6 +331,10 @@ class ConfigurationTree {
     const isForm = kind === "Form" || kind === "CommonForm";
     return {
       key, label: name, kind: "object", metadataKind: kind, file: xmlPath,
+      readUuid: async () => {
+        const payload = await this.readMetadata(xmlPath);
+        return payload?.tag === kind ? payload.uuid : undefined;
+      },
       moduleFile: isForm || objectKinds.has(kind) || kind === "ExchangePlan" || kind === "SettingsStorage"
         ? async (moduleKind) => {
           if (isForm !== (moduleKind === "FormModule")) {
@@ -423,6 +431,7 @@ export async function loadConfigurationTree(
     kind: extension ? "extension" : "configuration",
     description: extension ? ["Расширение", extensionPurposes.get(purpose)].filter(Boolean).join(" · ") : "Конфигурация",
     file: "Configuration.xml",
+    uuid: payload.uuid,
     children: async () => [
       ...model.groups(payload, "", "configuration", true),
       ...await model.resources("Ext", "Configuration"),

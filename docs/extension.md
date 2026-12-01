@@ -43,6 +43,14 @@ Windows x64.
 записывает его в контейнер. Если `Form.bin` изменился после открытия, редактор
 отклоняет сохранение. Дерево работает до запуска сервера BSL.
 
+В доверенном Git-проекте HBK показывает рядом с объектом правило поддержки
+из `Ext/ParentConfigurations.bin` в текущем коммите. Файл читается в память
+через встроенный Git VS Code, а записи сопоставляются с UUID метаданных.
+Закрытые объекты и реквизиты отмечены штатным значком замка 1С.
+Если поставщики задают разные правила, дерево сообщает об этом. При отсутствии
+записи или распознанного формата подпись о поддержке скрыта. Замок отражает
+правило редактирования. Совпадение содержимого с поставщиком проверяется отдельно.
+
 ### Сравнение и объединение управляемых форм
 
 Выберите **Сравнить управляемую форму 1С** у `Form.xml` в дереве или редакторе.
@@ -316,6 +324,14 @@ For ordinary forms, **Открыть модуль формы** opens an existing
 directly. For a `Form.bin` export, it opens the embedded BSL and writes it back
 to the container on save. Saving is rejected if the container changed since
 opening. The tree is available before the BSL server starts.
+
+In a trusted Git workspace, HBK shows each object's support rule from the
+current commit's `Ext/ParentConfigurations.bin` next to its name. It reads
+the file into memory through VS Code's built-in Git extension and matches
+rules by metadata UUID. Conflicting supplier rules have a distinct status.
+Locked objects and attributes show the original 1C padlock icon.
+Missing or unrecognized support data leaves the label hidden. The lock
+shows the editing rule. Vendor content comparison is separate.
 
 ### Comparing and merging managed forms
 
