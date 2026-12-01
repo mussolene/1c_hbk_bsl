@@ -24,10 +24,24 @@ const sax = require("sax") as { parser(strict: boolean, options: object): Parser
 const namespace = "http://v8.1c.ru/8.3/xcf/logform";
 const metadataNamespace = "http://v8.1c.ru/8.3/MDClasses";
 const rightsNamespace = "http://v8.1c.ru/8.2/roles";
+const externalNamespace = "http://v8.1c.ru/8.3/xcf/extrnprops";
+const predefinedNamespace = "http://v8.1c.ru/8.3/xcf/predef";
 const readableNamespace = "http://v8.1c.ru/8.3/xcf/readable";
 const coreNamespace = "http://v8.1c.ru/8.1/data/core";
 const formCollections = new Set(["ChildItems", "Attributes", "Commands", "Parameters", "Events"]);
-export type MetadataMergeKind = "Configuration" | "Subsystem" | "Rights";
+export const externalMetadataFiles = {
+  "CommandInterface.xml": "CommandInterface", "MainSectionCommandInterface.xml": "CommandInterface",
+  "HomePageWorkArea.xml": "HomePageWorkArea", "Predefined.xml": "PredefinedData",
+  "Content.xml": "ExchangePlanContent", "AdditionalIndexes.xml": "AdditionalIndexes", "Schedule.xml": "JobSchedule",
+} as const;
+type ExternalMetadataKind = typeof externalMetadataFiles[keyof typeof externalMetadataFiles];
+export type MetadataMergeKind = "Configuration" | "Subsystem" | "Rights" | ExternalMetadataKind;
+const externalNamespaces: Record<ExternalMetadataKind, string> = {
+  CommandInterface: externalNamespace, HomePageWorkArea: externalNamespace, PredefinedData: predefinedNamespace,
+  ExchangePlanContent: externalNamespace, AdditionalIndexes: externalNamespace, JobSchedule: externalNamespace,
+};
+const commandSections = new Set(["CommandsVisibility", "CommandsPlacement", "CommandsOrder", "GroupsOrder", "SubsystemsOrder"]);
+const pageColumns = new Set(["LeftColumn", "RightColumn"]);
 const metadataCollections = new Set(["ChildObjects", "Content", "DefaultRoles"]);
 const roleFlags = new Set(["setForNewObjects", "setForAttributesByDefault", "independentRightsOfChildObjects"]);
 
@@ -51,6 +65,10 @@ function parse(xml: string | null, metadata?: MetadataMergeKind): Element | unde
   const parser = sax.parser(true, { xmlns: true, strictEntities: true });
   const stack: Element[] = [];
   let root: Element | undefined;
+  const external = metadata && Object.hasOwn(externalNamespaces, metadata);
+  const expected = external ? [metadata, externalNamespaces[metadata as ExternalMetadataKind]]
+    : metadata === "Rights" ? ["Rights", rightsNamespace]
+    : metadata ? ["MetaDataObject", metadataNamespace] : ["Form", namespace];
   parser.ondoctype = () => { throw new Error("DOCTYPE в XML 1С не поддерживается."); };
   parser.onopentag = (tag) => {
     const node: Element = {
@@ -61,8 +79,6 @@ function parse(xml: string | null, metadata?: MetadataMergeKind): Element | unde
     if (stack.length) {
       stack.at(-1)!.children.push(node);
     } else {
-      const expected = metadata === "Rights" ? ["Rights", rightsNamespace]
-        : metadata ? ["MetaDataObject", metadataNamespace] : ["Form", namespace];
       if (root || tag.local !== expected[0] || tag.uri !== expected[1]) {
         throw new Error(metadata ? "Ожидается XML метаданных 1С." : "Ожидается XML управляемой формы 1С.");
       }
@@ -91,7 +107,7 @@ function parse(xml: string | null, metadata?: MetadataMergeKind): Element | unde
   };
   parser.write(xml).close();
   if (!root) throw new Error("В файле отсутствует корневой элемент XML.");
-  if (metadata && metadata !== "Rights" && (root.children.length !== 1 || root.children[0].tag.local !== metadata ||
+  if (metadata && !external && metadata !== "Rights" && (root.children.length !== 1 || root.children[0].tag.local !== metadata ||
       root.children[0].tag.uri !== metadataNamespace)) {
     throw new Error(`В файле ожидается объект метаданных ${metadata}.`);
   }
@@ -144,6 +160,25 @@ const key = (node: Element): string => JSON.stringify([
     ? node.children.find((child) => child.tag.local === "lang")?.text : undefined),
 ]);
 function metadataMember(node: Element, parent: string): string | undefined {
+  const local = node.tag.local;
+  if (node.tag.uri === externalNamespace) {
+    if (local === "Command" && commandSections.has(parent)) {
+      const command = name(node);
+      if (command) return parent === "CommandsOrder" ? JSON.stringify([command, childText(node, "CommandGroup")]) : command;
+    }
+    if ((local === "Group" && parent === "GroupsOrder") || (local === "Subsystem" && parent === "SubsystemsOrder") ||
+        (local === "Field" && ["IndexedFields", "AdditionalFields"].includes(parent))) return node.text.trim() || undefined;
+    if (local === "Item" && pageColumns.has(parent)) return childText(node, "Form");
+    if (local === "Item" && parent === "ExchangePlanContent") return childText(node, "Metadata");
+    if (local === "AdditionalIndex" && parent === "AdditionalIndexes") return node.tag.attributes.id?.value;
+  }
+  if (node.tag.uri === readableNamespace && local === "Value" && parent === "Visibility") return name(node) || undefined;
+  if (node.tag.uri === predefinedNamespace && local === "Item" && ["PredefinedData", "ChildItems"].includes(parent)) {
+    return node.tag.attributes.id?.value;
+  }
+  if (node.tag.uri === rightsNamespace && local === "restrictionByCondition" && parent === "right") {
+    return JSON.stringify([...new Set(restrictionFields(node).map((field) => field.toLowerCase()))].sort());
+  }
   if (node.tag.uri === rightsNamespace &&
       ((parent === "Rights" && ["object", "restrictionTemplate"].includes(node.tag.local)) ||
         (parent === "object" && node.tag.local === "right"))) {
@@ -158,6 +193,16 @@ function metadataMember(node: Element, parent: string): string | undefined {
   return undefined;
 }
 
+function childText(node: Element, local: string): string | undefined {
+  return node.children.find((child) => child.tag.local === local && child.tag.uri === node.tag.uri)?.text.trim() || undefined;
+}
+
+function restrictionFields(node: Element): string[] {
+  const fields = node.children.filter(({ tag }) => tag.uri === rightsNamespace && tag.local === "field")
+    .map(({ text }) => text.trim());
+  return fields.includes("") ? [] : fields;
+}
+
 const metadataLabels: Record<string, string> = {
   MetaDataObject: "Метаданные", Configuration: "Конфигурация", Subsystem: "Подсистема",
   Properties: "Свойства", ChildObjects: "Дочерние объекты", Content: "Состав подсистемы",
@@ -168,6 +213,15 @@ const metadataLabels: Record<string, string> = {
   restrictionTemplate: "Шаблон ограничения",
   setForNewObjects: "Права новых объектов", setForAttributesByDefault: "Права реквизитов по умолчанию",
   independentRightsOfChildObjects: "Независимые права дочерних объектов",
+  CommandInterface: "Командный интерфейс", CommandsVisibility: "Видимость команд",
+  CommandsPlacement: "Размещение команд", CommandsOrder: "Порядок команд",
+  GroupsOrder: "Порядок групп", SubsystemsOrder: "Порядок подсистем", Visibility: "Видимость",
+  Common: "Общая видимость", CommandGroup: "Группа команд", Placement: "Размещение",
+  HomePageWorkArea: "Начальная страница", LeftColumn: "Левая колонка", RightColumn: "Правая колонка",
+  WorkingAreaTemplate: "Макет начальной страницы", Height: "Высота", PredefinedData: "Предопределённые данные",
+  ChildItems: "Элементы", ExchangePlanContent: "Состав плана обмена", AutoRecord: "Авторегистрация",
+  AdditionalIndexes: "Дополнительные индексы", IndexedFields: "Поля индекса", AdditionalFields: "Дополнительные поля",
+  JobSchedule: "Расписание задания", Schedule: "Расписание",
 };
 const label = (node: Element): string => {
   const labels: Record<string, string> = {
@@ -193,6 +247,21 @@ const summary = (node: Element | undefined): string | null =>
     ? node.text : raw(node)).slice(0, 2500) : null;
 const same = (a: Element | undefined, b: Element | undefined): boolean => a?.signature === b?.signature;
 const sameOrder = (a: string[], b: string[]): boolean => a.length === b.length && a.every((key, index) => key === b[index]);
+
+function overlappingRestrictionChanges(base: Element, left: Element, right: Element): boolean {
+  const restrictions = (node: Element): Map<string, Element> => new Map(node.children
+    .filter(({ tag }) => tag.uri === rightsNamespace && tag.local === "restrictionByCondition")
+    .map((item) => [metadataMember(item, "right")!, item]));
+  const original = restrictions(base);
+  const changed = (node: Element): [string, string[]][] => {
+    const current = restrictions(node);
+    return [...new Set([...original.keys(), ...current.keys()])].filter((key) => !same(original.get(key), current.get(key)))
+      .map((key) => [key, restrictionFields((current.get(key) ?? original.get(key))!).map((field) => field.toLowerCase())]);
+  };
+  const leftChanges = changed(left);
+  return changed(right).some(([rightKey, rightFields]) => leftChanges.some(([leftKey, leftFields]) =>
+    leftKey !== rightKey && (!leftFields.length || !rightFields.length || leftFields.some((field) => rightFields.includes(field)))));
+}
 
 function attributeChanges(nodes: Versions<Element | undefined>, path: string[]): FormProperty[] {
   const keys = new Set(nodes.flatMap((node) => Object.keys(node?.tag.attributes ?? {})));
@@ -277,12 +346,23 @@ class Merge {
   private title(node: Element, parent: string): string {
     if (!this.metadata) return label(node);
     const member = metadataMember(node, parent);
+    if (member && parent === "CommandsOrder") return [name(node), childText(node, "CommandGroup")].filter(Boolean).join(" · ");
+    if (member && node.tag.uri === predefinedNamespace) return childText(node, "Name") ?? member;
+    if (member && node.tag.local === "AdditionalIndex") return childText(node, "Name") ?? member;
+    if (member && node.tag.uri === rightsNamespace && node.tag.local === "restrictionByCondition") {
+      const fields = restrictionFields(node);
+      return fields.length ? `Ограничение доступа (${fields.join(", ")})` : metadataLabels.restrictionByCondition;
+    }
     if (member !== undefined) return parent === "ChildObjects" ? `${node.tag.local}.${member}` : member;
     return metadataLabels[node.tag.local] ?? label(node);
   }
 
   private collection(local: string): boolean {
-    if (this.metadata === "Rights") return local === "Rights" || local === "object";
+    if (this.metadata === "Rights") return local === "Rights" || local === "object" || local === "right";
+    if (this.metadata === "CommandInterface") return commandSections.has(local) || local === "Visibility";
+    if (this.metadata === "HomePageWorkArea") return pageColumns.has(local) || local === "Visibility";
+    if (this.metadata === "PredefinedData") return ["PredefinedData", "ChildItems"].includes(local);
+    if (this.metadata === "ExchangePlanContent" || this.metadata === "AdditionalIndexes") return local === this.metadata;
     return this.metadata ? metadataCollections.has(local) : formCollections.has(local);
   }
 
@@ -331,10 +411,12 @@ class Merge {
     const node = left ?? right ?? base;
     if (!node || (same(base, left) && same(base, right))) return raw(left);
     const roles = this.metadata === "Rights";
+    const external = this.metadata && Object.hasOwn(externalNamespaces, this.metadata);
     const canCreateCollection = roles ? node.tag.local === "object" && parent?.parent === "Rights" &&
       !!metadataMember(node, "Rights") : this.collection(node.tag.local) || (!this.metadata && !parent);
     if (!base && left && right && (left.children.length || right.children.length) &&
-        node.tag.uri === (roles ? rightsNamespace : this.metadata ? metadataNamespace : namespace) &&
+        node.tag.uri === (external ? externalNamespaces[this.metadata as ExternalMetadataKind]
+          : roles ? rightsNamespace : this.metadata ? metadataNamespace : namespace) &&
         left.attributes === right.attributes &&
         left.tag.name === right.tag.name && left.tag.uri === right.tag.uri &&
         canCreateCollection &&
@@ -365,8 +447,14 @@ class Merge {
     const typeDescription = node.tag.uri === namespace && node.tag.local === "Type" &&
       (parent?.parent === "Attribute" || parent?.parent === "Parameter");
     const atomicRight = roles && node.tag.uri === rightsNamespace &&
-      ["right", "restrictionTemplate"].includes(node.tag.local);
-    if (!base || !left || !right || typeDescription || atomicRight || !nodes.some((item) => item?.children.length) ||
+      (["restrictionByCondition", "restrictionTemplate"].includes(node.tag.local) || node.tag.local === "right" &&
+        (!base || !left || !right || childText(base, "value") !== childText(left, "value") ||
+          childText(base, "value") !== childText(right, "value") || overlappingRestrictionChanges(base, left, right)));
+    const atomicExternal = external && node.tag.uri === externalNamespace &&
+      (node.tag.local === "Schedule" || node.tag.local === "AdditionalIndex" ||
+        (node.tag.local === "Command" && parent?.parent === "CommandsPlacement") ||
+        (node.tag.local === "Item" && parent?.parent === "ExchangePlanContent"));
+    if (!base || !left || !right || typeDescription || atomicRight || atomicExternal || !nodes.some((item) => item?.children.length) ||
         nodes.some((item, index) => item && (item.tag.name !== node.tag.name || item.tag.uri !== node.tag.uri ||
           item.gaps.some((gap) => gap.trim()) ||
           namedChildren[index].size !== item.children.length))) {
@@ -374,7 +462,7 @@ class Merge {
       if (nodes.some((item) => item?.children.length || Object.keys(item?.tag.attributes ?? {}).length)) {
         describeProperties(nodes, [], properties, (child) => this.title(child, node.tag.local));
       }
-      return raw(this.select(nodes, same, summary, location, kind, properties, roles));
+      return raw(this.select(nodes, same, summary, location, kind, properties, roles || !!external));
     }
 
     const headerFields = attributeChanges(nodes, []);
@@ -429,7 +517,11 @@ class Merge {
     const orderLocation = { ...location, keys: [...location.keys, "@order"], labels: [...location.labels, "Порядок элементов"] };
     const renderOrder = (keys: string[]): string => keys.map((key) =>
       this.title((left.get(key) ?? right.get(key))!, location.parent)).join(", ");
-    const chosen = this.select([common, l, r], sameOrder, renderOrder, orderLocation, "edit");
+    const orderedExternal = this.metadata === "CommandInterface" &&
+      ["CommandsOrder", "GroupsOrder", "SubsystemsOrder"].includes(location.parent) ||
+      this.metadata === "HomePageWorkArea" && pageColumns.has(location.parent) ||
+      this.metadata === "PredefinedData" && ["PredefinedData", "ChildItems"].includes(location.parent);
+    const chosen = this.select([common, l, r], sameOrder, renderOrder, orderLocation, "edit", undefined, orderedExternal);
     if (!this.collection(location.parent)) {
       const positions = new Set<string | undefined>();
       let anchor: string | undefined;
@@ -675,6 +767,7 @@ function rolePolicyProblems(base: Element | undefined, left: Element | undefined
 
 function validateMetadata(root: Element): string[] {
   if (root.tag.uri === rightsNamespace) return validateRights(root);
+  if (root.tag.uri !== metadataNamespace) return validateExternal(root);
   const problems: string[] = [];
   const object = root.children[0];
   const properties = object.children.find((child) => child.tag.local === "Properties");
@@ -690,6 +783,36 @@ function validateMetadata(root: Element): string[] {
       keys.add(key);
     }
   }
+  return problems;
+}
+
+function validateExternal(root: Element): string[] {
+  const problems: string[] = [];
+  const predefinedIds = new Set<string>();
+  const predefinedNames = new Set<string>();
+  const pageForms = new Set<string>();
+  const walk = (section: Element): void => {
+    const keys = new Set<string>();
+    for (const child of section.children) {
+      const member = metadataMember(child, section.tag.local);
+      const predefined = child.tag.uri === predefinedNamespace && child.tag.local === "Item";
+      const sharedKeys = predefined ? predefinedIds
+        : root.tag.local === "HomePageWorkArea" && pageColumns.has(section.tag.local) ? pageForms : keys;
+      if (member !== undefined) {
+        const key = `${child.tag.uri}:${child.tag.local}:${member.toLowerCase()}`;
+        if (sharedKeys.has(key)) problems.push(`Повтор записи ${name(child) || member} (${metadataLabels[section.tag.local] ?? section.tag.local}).`);
+        sharedKeys.add(key);
+      }
+      const predefinedName = predefined ? childText(child, "Name") : undefined;
+      if (predefinedName) {
+        const key = predefinedName.toLowerCase();
+        if (predefinedNames.has(key)) problems.push(`Повтор имени предопределённого элемента ${predefinedName}.`);
+        predefinedNames.add(key);
+      }
+      walk(child);
+    }
+  };
+  walk(root);
   return problems;
 }
 
@@ -740,7 +863,8 @@ function planXml(
     }
     const problems = metadata ? candidates.flatMap(validateMetadata) : [];
     if (metadata === "Rights") problems.push(...rolePolicyProblems(base, left, right));
-    else if (metadata && new Set(candidates.map((source) => source.children[0].tag.attributes.uuid?.value).filter(Boolean)).size > 1) {
+    else if ((metadata === "Configuration" || metadata === "Subsystem") &&
+        new Set(candidates.map((source) => source.children[0].tag.attributes.uuid?.value).filter(Boolean)).size > 1) {
       problems.push("Версии содержат разные UUID объекта. Проверьте соответствие объектов.");
     }
     if (result) problems.push(...(metadata ? validateMetadata(result) : validate(result, candidates)));

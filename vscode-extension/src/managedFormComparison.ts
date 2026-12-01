@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
-import { planManagedForm, planMetadataXml, type FormMergeMode, type FormMergePlan, type MetadataMergeKind } from "./managedFormMerge";
+import { externalMetadataFiles, planManagedForm, planMetadataXml, type FormMergeMode, type FormMergePlan, type MetadataMergeKind } from "./managedFormMerge";
 
 const run = promisify(execFile);
 const mergeModes: Record<FormMergeMode, string> = {
@@ -37,7 +37,10 @@ export async function protectMetadataMerges(
       const prefix = escaped ? `/${escaped}` : "";
       for (const pattern of [escaped ? `${prefix}/**/Ext/Form.xml` : "**/Ext/Form.xml",
         `${prefix}/Configuration.xml`, `${prefix}/Subsystems/*.xml`, `${prefix}/Subsystems/**/Subsystems/*.xml`,
-        `${prefix}/Roles/*/Ext/Rights.xml`]) {
+        `${prefix}/Roles/*/Ext/Rights.xml`, ...Object.keys(externalMetadataFiles).map((file) =>
+          file === "Content.xml" ? `${prefix}/ExchangePlans/*/Ext/${file}`
+            : file === "Schedule.xml" ? `${prefix}/ScheduledJobs/*/Ext/${file}`
+            : `${prefix}/**/Ext/${file}`)]) {
         rules.add(`${JSON.stringify(pattern)} -merge`);
       }
       repositories.set(attributes, rules);
@@ -138,13 +141,20 @@ async function versions(uri: vscode.Uri): Promise<FormVersions> {
   return { left, right, working: right };
 }
 
-function comparisonKind(filename: string): "Form" | MetadataMergeKind | undefined {
-  if (path.basename(filename) === "Form.xml") return "Form";
-  if (path.basename(filename) === "Configuration.xml") return "Configuration";
-  if (path.basename(filename) === "Rights.xml") {
-    const ext = path.dirname(filename);
+export function comparisonKind(filename: string): "Form" | MetadataMergeKind | undefined {
+  const basename = path.basename(filename);
+  const ext = path.dirname(filename);
+  if (basename === "Form.xml") return "Form";
+  if (basename === "Configuration.xml") return "Configuration";
+  if (basename === "Rights.xml") {
     if (path.basename(ext) === "Ext" && path.basename(path.dirname(path.dirname(ext))) === "Roles") return "Rights";
     return undefined;
+  }
+  if (path.basename(ext) === "Ext" && Object.hasOwn(externalMetadataFiles, basename)) {
+    const category = path.basename(path.dirname(path.dirname(ext)));
+    if (basename === "Content.xml" && category !== "ExchangePlans" ||
+        basename === "Schedule.xml" && category !== "ScheduledJobs") return undefined;
+    return externalMetadataFiles[basename as keyof typeof externalMetadataFiles];
   }
   if (path.extname(filename) !== ".xml") return;
   let directory = path.dirname(filename);
@@ -163,7 +173,7 @@ export async function openMetadataComparison(
 ): Promise<void> {
   const kind = uri?.scheme === "file" ? comparisonKind(uri.fsPath) : undefined;
   if (!uri || !kind) {
-    void vscode.window.showInformationMessage("Выберите Form.xml, Configuration.xml, XML подсистемы или Rights.xml роли 1С.");
+    void vscode.window.showInformationMessage("Выберите поддерживаемый XML из иерархической выгрузки 1С.");
     return;
   }
   if (!vscode.workspace.isTrusted) {
@@ -191,8 +201,10 @@ export async function openMetadataComparison(
     let applyAllowed = conflict && files.working !== null && !open?.isDirty;
     let applying = false;
     const assets = vscode.Uri.joinPath(context.extensionUri, "media", "form-compare");
-    const owner = isForm || kind === "Rights" ? path.basename(path.dirname(path.dirname(uri.fsPath))) : filename;
-    const title = isForm ? "Форма 1С" : kind === "Rights" ? "Права роли" : "Метаданные 1С";
+    const owner = path.basename(path.dirname(uri.fsPath)) === "Ext"
+      ? path.basename(path.dirname(path.dirname(uri.fsPath))) : filename;
+    const title = isForm ? "Форма 1С" : kind === "Rights" ? "Права роли"
+      : kind === "CommandInterface" ? "Командный интерфейс" : "Метаданные 1С";
     const panel = vscode.window.createWebviewPanel(
       "onecHbkBsl.managedFormComparison", `${title} · ${owner}`, vscode.ViewColumn.Active,
       { enableScripts: true, localResourceRoots: [assets] },

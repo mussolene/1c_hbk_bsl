@@ -82,14 +82,44 @@ HBK добавляет локальные правила `-merge` для `Config
 метаданных 1С**. После применения результата отметьте конфликт разрешённым
 в Git.
 
+### Командный интерфейс и другие XML метаданных
+
+В `CommandInterface.xml` и `MainSectionCommandInterface.xml` команда
+**Сравнить XML метаданных 1С** показывает общую видимость и видимость по
+ролям, размещение, порядок команд, групп и подсистем. Запись порядка
+сопоставляется по команде и группе, поэтому одна команда может входить
+в несколько групп. При расходящихся перестановках HBK требует проверки.
+Кнопка **Merge Editor VS Code** открывает конфликт в стандартном редакторе.
+
+Та же команда и локальная защита при `git merge` действуют для следующих файлов.
+
+| Файл | Как HBK сопоставляет данные |
+| --- | --- |
+| `HomePageWorkArea.xml` | Формы по ссылке, с учётом колонок и порядка |
+| `Predefined.xml` | Предопределённые элементы по ID, включая вложенные. Совпадающие имена требуют проверки |
+| `ExchangePlans/*/Ext/Content.xml` | Объекты состава по полной ссылке |
+| `AdditionalIndexes.xml` | Индексы по ID. Изменения одного индекса с двух сторон требуют проверки |
+| `ScheduledJobs/*/Ext/Schedule.xml` | Расписание целиком. Изменения с двух сторон требуют проверки |
+
+Для общего структурного слияния объектов метаданных требуется проверка
+переименований и ссылок между файлами. `ClientApplicationInterface.xml`
+содержит дерево панелей, а `Template.xml` может содержать схему компоновки
+с запросами или табличный документ с позиционными ссылками.
+`Flowchart.xml` описывает схему бизнес-процесса и связан с файлами её
+элементов, а `Help.xml` перечисляет отдельные HTML-страницы. Эти форматы
+пока открываются обычными средствами VS Code. Платформа формирует
+`ConfigDumpInfo.xml` при выгрузке.
+
 ### Сравнение прав роли
 
 Команда **Сравнить XML метаданных 1С** открывает `Roles/<Роль>/Ext/Rights.xml`.
-HBK группирует изменения по объекту и операции. Значение права и ограничение
-доступа сравниваются и переносятся вместе. Независимые правки объединяются.
-При расхождении в одном праве или сочетании изменений общих настроек роли
-с правками прав другой стороны проверьте результат вручную в **Merge Editor
-VS Code** либо явно возьмите одну версию целиком.
+HBK группирует изменения по объекту и операции. При неизменном значении
+права независимые ограничения доступа по разным полям сливаются отдельно.
+Разные условия для одного поля, пересекающиеся наборы полей и изменение
+значения права одновременно с правкой его ограничения требуют проверки.
+То же относится к сочетанию изменений общих настроек роли и прав другой
+стороны. Результат можно проверить в **Merge Editor VS Code** или явно
+взять одну версию целиком.
 
 Локальная защита `-merge` действует для файлов прав после открытия доверенной
 выгрузки. Она сохраняет обе версии, если обе стороны по-разному изменили
@@ -254,13 +284,27 @@ sides change the same file differently, open it from Git's conflicts list
 with the HBK command. Mark the conflict resolved in Git after applying the
 result.
 
+### Command interface and other metadata XML
+
+For `CommandInterface.xml` and `MainSectionCommandInterface.xml`, HBK shows
+global and per-role visibility, placement, and the order of commands,
+groups, and subsystems. Order entries are matched by command and group.
+Competing reorderings require review. Use **Merge Editor VS Code** to open
+the same conflict in the standard editor.
+
+The HBK command and local merge protection also cover
+`HomePageWorkArea.xml`, `Predefined.xml`, exchange plan `Ext/Content.xml`,
+`AdditionalIndexes.xml`, and scheduled job `Ext/Schedule.xml`.
+
 ### Comparing role rights
 
 Use **Сравнить XML метаданных 1С** on `Roles/<Role>/Ext/Rights.xml`. HBK groups
-changes by object and permission and treats the value and access restriction
-as one record. Conflicting edits to a right, or edits to global role settings
-combined with permission changes from the other side, require review in
-**Merge Editor VS Code** or an explicit choice of one complete version.
+changes by object and permission. Independent restrictions on different
+fields merge when the permission value stays the same. Conflicting conditions,
+overlapping field sets, or a permission value change combined with restriction
+edits require review. The same applies to global role settings changed in
+parallel with permissions. Use **Merge Editor VS Code** or explicitly take
+one complete version.
 
 After opening the trusted export, the local `-merge` protection also applies
 to role-rights files during terminal `git merge`.

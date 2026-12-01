@@ -14,9 +14,15 @@
     conflict: "Запись заблокирована" };
   const resolvedOrigin = (change) => change.origin === "conflict"
     ? view.wholeSide ?? change.resolution ?? "conflict" : change.origin;
+  const externalSections = {
+    CommandInterface: ["Свойства", "Видимость команд", "Размещение команд", "Порядок команд", "Порядок групп", "Порядок подсистем"],
+    HomePageWorkArea: ["Макет начальной страницы", "Левая колонка", "Правая колонка"],
+    PredefinedData: ["Элементы"], ExchangePlanContent: ["Состав"],
+    AdditionalIndexes: ["Индексы"], JobSchedule: ["Расписание"],
+  };
   const sections = view.isForm ? ["Свойства формы", "Реквизиты", "Элементы", "Команды", "События", "Параметры"]
     : view.kind === "Rights" ? ["Общие настройки", "Объекты", "Шаблоны ограничений"]
-    : ["Свойства", "Дочерние объекты", "Внутренние идентификаторы"];
+    : externalSections[view.kind] ?? ["Свойства", "Дочерние объекты", "Внутренние идентификаторы"];
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -33,7 +39,8 @@
   }
 
   const header = element("header", "review-header");
-  const subject = view.isForm ? "формы" : view.kind === "Rights" ? "прав роли" : "метаданных";
+  const subject = view.isForm ? "формы" : view.kind === "Rights" ? "прав роли"
+    : view.kind === "CommandInterface" ? "командного интерфейса" : "метаданных";
   header.append(element("h1", "", view.conflict ? `Объединение ${subject}` : `Изменения ${subject}`));
   const status = element("p", "status");
   status.setAttribute("role", "status");
@@ -107,7 +114,7 @@
   host.append(header, layout);
 
   function visiblePath(change) {
-    const path = change.path.slice(view.isForm || view.kind === "Rights" ? 1 : 2);
+    const path = change.path.slice(view.kind === "Configuration" || view.kind === "Subsystem" ? 2 : 1);
     if (!path.length) return [sections[0]];
     if (!sections.includes(path[0])) {
       path.unshift(sections[0]);

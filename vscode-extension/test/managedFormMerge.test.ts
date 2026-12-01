@@ -282,6 +282,31 @@ test("treats a right and its access condition as one record requiring review", (
   assert.equal(planMetadataXml("Rights", base, ours, theirs, "take-incoming").xml, theirs);
 });
 
+test("merges restrictions on separate fields of one permission and holds competing conditions", () => {
+  const field = (names: string[], condition: string): string => "<restrictionByCondition>" +
+    names.map((name) => `<field>${name}</field>`).join("") + `<condition>${condition}</condition></restrictionByCondition>`;
+  const version = (...restrictions: string[]): string => role(roleObject("Catalog.Товары", right("Read", true, restrictions.join(""))));
+  const common = field(["Code"], "База");
+  const description = field(["Description"], "Слева");
+  const reference = field(["Ref"], "Справа");
+  const independent = planMetadataXml("Rights", version(common), version(common, description), version(common, reference));
+  assert.deepEqual(independent.problems, []);
+  assert.equal(independent.xml, version(common, description, reference));
+  assert.ok(independent.changes.some(({ path, origin }) =>
+    path.at(-1) === "Ограничение доступа (Description)" && origin === "left"));
+
+  const sameField = planMetadataXml("Rights", version(common), version(field(["Code"], "Слева")),
+    version(field(["code"], "Справа")), "merge-incoming");
+  assert.ok(sameField.changes.some(({ path, origin, resolution }) =>
+    path.at(-1) === "Ограничение доступа (Code)" && origin === "conflict" && resolution === undefined));
+
+  for (const related of [field(["Code", "Description"], "Группа"), field([], "Все поля")]) {
+    const overlapping = planMetadataXml("Rights", version(), version(related), version(common));
+    assert.ok(overlapping.changes.some(({ path, origin, resolution }) =>
+      path.at(-1) === "Read" && origin === "conflict" && resolution === undefined));
+  }
+});
+
 test("validates duplicate rights and flags concurrent access and role-default changes", () => {
   const body = roleObject("Catalog.Товары", right("Read", true));
   const base = role("<setForNewObjects>false</setForNewObjects>" + body);
@@ -294,4 +319,81 @@ test("validates duplicate rights and flags concurrent access and role-default ch
   assert.equal(planMetadataXml("Rights", template("A"), template("B"), template("C")).changes.find(
     ({ origin, path }) => origin === "conflict" && path.includes("Шаблоны ограничений"),
   )?.resolution, undefined);
+});
+
+const externalXml = (kind: MetadataMergeKind, body: string): string => {
+  const namespace = kind === "PredefinedData" ? "predef" : "extrnprops";
+  return `<${kind} xmlns="http://v8.1c.ru/8.3/xcf/${namespace}" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable">${body}</${kind}>`;
+};
+
+test("command visibility merges by role and commands can have order entries in multiple groups", () => {
+  const command = "Catalog.Товары.StandardCommand.OpenList";
+  const order = (name: string, group: string) => `<Command name="${name}"><CommandGroup>${group}</CommandGroup></Command>`;
+  const a = order(command, "NavigationPanelOrdinary");
+  const b = order(command, "ActionsPanelImportant");
+  const version = (visibility: string, commands: string) => externalXml("CommandInterface",
+    `<CommandsVisibility><Command name="${command}"><Visibility>${visibility}</Visibility></Command></CommandsVisibility>` +
+    `<CommandsOrder>${commands}</CommandsOrder>`);
+  const old = '<xr:Common>true</xr:Common><xr:Value name="Role.Просмотр">true</xr:Value>';
+  const ours = old.replace("<xr:Common>true", "<xr:Common>false");
+  const theirs = old.replace(">true</xr:Value>", ">false</xr:Value>");
+  const plan = planMetadataXml("CommandInterface", version(old, a + b), version(ours, a + b), version(theirs, b + a));
+  assert.deepEqual(plan.problems, []);
+  assert.equal(plan.xml, version(ours.replace(">true</xr:Value>", ">false</xr:Value>"), b + a));
+  assert.match(planMetadataXml("CommandInterface", version(old, a), version(old, a + a), version(old, b))
+    .problems.join(), /Повтор записи/);
+});
+
+test("competing command placement or ordering is not resolved silently", () => {
+  const version = (group: string, groups: string[]) => externalXml("CommandInterface",
+    '<CommandsPlacement><Command name="CommonCommand.Печать">' +
+    `<CommandGroup>${group}</CommandGroup><Placement>Manual</Placement></Command></CommandsPlacement>` +
+    `<GroupsOrder>${groups.map((item) => `<Group>${item}</Group>`).join("")}</GroupsOrder>`);
+  const base = version("А", ["А", "Б", "В"]);
+  const left = version("Б", ["Б", "А", "В"]);
+  const right = version("В", ["А", "В", "Б"]);
+  const conflicts = planMetadataXml("CommandInterface", base, left, right).changes.filter(({ origin }) => origin === "conflict");
+  assert.deepEqual(conflicts.map(({ path, resolution }) => [path.at(-1), resolution]),
+    [["CommonCommand.Печать", undefined], ["Порядок элементов", undefined]]);
+});
+
+test("predefined data aligns nested records by ID across a rename and a value change", () => {
+  const item = (id: string, contents: string) => `<Item id="${id}">${contents}</Item>`;
+  const source = (name: string, code: string) => externalXml("PredefinedData", item("f0000000-0000-0000-0000-000000000001",
+    `<Name>Группа</Name><ChildItems>${item("f0000000-0000-0000-0000-000000000002",
+      `<Name>${name}</Name><Code>${code}</Code>`)}</ChildItems>`));
+  const plan = planMetadataXml("PredefinedData", source("Старое", "001"), source("Новое", "001"), source("Старое", "002"));
+  assert.deepEqual(plan.problems, []);
+  assert.equal(plan.xml, source("Новое", "002"));
+  const duplicate = item("f0000000-0000-0000-0000-000000000003", "<Name>Новое</Name>");
+  const incoming = source("Старое", "001").replace("</PredefinedData>", duplicate + "</PredefinedData>");
+  assert.match(planMetadataXml("PredefinedData", source("Старое", "001"), source("Новое", "001"), incoming)
+    .problems.join(), /Повтор имени предопределённого элемента/);
+});
+
+test("home page guards against duplicate placement and exchange items merge by metadata reference", () => {
+  const formItem = '<Item><Form>Catalog.Товары.Form.Список</Form><Height>200</Height></Item>';
+  const home = (left: string, right: string) => externalXml("HomePageWorkArea",
+    `<LeftColumn>${left}</LeftColumn><RightColumn>${right}</RightColumn>`);
+  assert.match(planMetadataXml("HomePageWorkArea", home("", ""), home(formItem, ""), home("", formItem))
+    .problems.join(), /Повтор записи/);
+  const item = (name: string, auto: boolean) => `<Item><Metadata>Catalog.${name}</Metadata><AutoRecord>${auto}</AutoRecord></Item>`;
+  const exchange = (...items: string[]) => externalXml("ExchangePlanContent", items.join(""));
+  const plan = planMetadataXml("ExchangePlanContent", exchange(item("А", false)),
+    exchange(item("А", true)), exchange(item("А", false), item("Б", true)));
+  assert.deepEqual(plan.problems, []);
+  assert.equal(plan.xml, exchange(item("А", true), item("Б", true)));
+});
+
+test("index definitions and schedules require review when both branches change the record", () => {
+  const index = (name: string, field: string) => externalXml("AdditionalIndexes",
+    '<AdditionalIndex id="f0000000-0000-0000-0000-000000000001">' +
+    `<Name>${name}</Name><IndexedFields><Field>${field}</Field></IndexedFields></AdditionalIndex>`);
+  const schedule = (months: string, days: string) => externalXml("JobSchedule",
+    `<Schedule><Months>${months}</Months><WeekDays>${days}</WeekDays></Schedule>`);
+  const plans = [
+    planMetadataXml("AdditionalIndexes", index("Старый", "Код"), index("Новый", "Код"), index("Старый", "Имя")),
+    planMetadataXml("JobSchedule", schedule("1", "2"), schedule("3", "2"), schedule("1", "4")),
+  ];
+  assert.ok(plans.every(({ changes }) => changes.some(({ origin, resolution }) => origin === "conflict" && resolution === undefined)));
 });

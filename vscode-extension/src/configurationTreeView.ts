@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import * as vscode from "vscode";
 import { ConfigurationFiles, ConfigurationNode, loadConfigurationTree, ModuleKind } from "./configurationTreeModel";
-import { openMetadataComparison, protectMetadataMerges } from "./managedFormComparison";
+import { comparisonKind, openMetadataComparison, protectMetadataMerges } from "./managedFormComparison";
 import { openOrdinaryFormModule, registerOrdinaryFormModuleEditor } from "./ordinaryFormModuleEditor";
 
 import { CONFIGURATION_TREE_COMMANDS as commands } from "./extensionContract";
@@ -174,7 +174,8 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
       }
       if (!node.children) {
         if (node.file.endsWith("/Ext/Form.xml")) item.contextValue = "onecManagedFormXml";
-        if (/^Roles\/[^/]+\/Ext\/Rights\.xml$/.test(node.file)) item.contextValue = "onecMergeableMetadataXml";
+        const comparison = comparisonKind(node.file);
+        if (comparison && comparison !== "Form") item.contextValue = "onecMergeableMetadataXml";
         item.command = node.kind === "binaryForm"
           ? { command: commands.openBinaryForm, title: "Обычная форма 1С", arguments: [element] }
           : node.kind === "module" && node.file.endsWith("/Form.bin")
