@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.71] - 2026-12-02
+
+### Added
+
+- Настройки `format-include` и `format-exclude` в TOML ограничивают
+  форматирование по папкам, файлам и шаблонам в CLI и VS Code, включая
+  форматирование изменённых строк при сохранении.
+
 ## [0.8.70] - 2026-12-02
 
 ### Added
@@ -947,7 +955,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.70...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.71...HEAD
+[0.8.71]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.70...v0.8.71
 [0.8.70]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.68...v0.8.70
 [0.8.68]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.67...v0.8.68
 [0.8.67]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.66...v0.8.67
