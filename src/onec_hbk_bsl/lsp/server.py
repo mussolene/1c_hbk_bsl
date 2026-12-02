@@ -277,8 +277,10 @@ def _uri_to_path(uri: str) -> str:
     parsed = urllib.parse.urlparse(uri)
     if parsed.scheme != "file":
         return uri
-    raw = urllib.parse.unquote(parsed.path)
-    return urllib.request.url2pathname(raw)
+    path = parsed.path
+    if parsed.netloc and parsed.netloc.lower() != "localhost":
+        path = f"//{parsed.netloc}{path}"
+    return urllib.request.url2pathname(path)
 
 
 def _path_to_uri(path: str) -> str:
@@ -4212,6 +4214,13 @@ def _document_formatting_edit(content: str, formatted: str) -> TextEdit:
     return TextEdit(range=Range(start=Position(line=0, character=0), end=end), new_text=formatted)
 
 
+def _formatting_allowed(uri: str) -> bool:
+    if not uri.startswith("file://"):
+        return True
+    path = Path(_uri_to_path(uri)).resolve()
+    return load_config(str(path.parent)).allows_formatting(path)
+
+
 @server.feature(TEXT_DOCUMENT_FORMATTING)
 def on_formatting(ls: BslLanguageServer, params: DocumentFormattingParams) -> list[TextEdit] | None:
     """Format the entire document."""
@@ -4219,6 +4228,8 @@ def on_formatting(ls: BslLanguageServer, params: DocumentFormattingParams) -> li
     content = ls._doc_get(uri, "")
     if not content:
         return None
+    if not _formatting_allowed(uri):
+        return []
     indent_size, insert_spaces = _resolve_lsp_format_options(ls, params.options)
     try:
         formatted = default_formatter.format(
@@ -4243,6 +4254,8 @@ def on_range_formatting(
     content = ls._doc_get(uri, "")
     if not content:
         return None
+    if not _formatting_allowed(uri):
+        return []
     indent_size, insert_spaces = _resolve_lsp_format_options(ls, params.options)
     r = params.range
     start_line = max(0, int(r.start.line))
@@ -4314,6 +4327,8 @@ def on_type_formatting(
     content = ls._doc_get(uri, "")
     if not content:
         return None
+    if not _formatting_allowed(uri):
+        return []
 
     indent_size, insert_spaces = _resolve_lsp_format_options(ls, params.options)
     lines = content.splitlines()
@@ -5243,8 +5258,10 @@ def on_code_action(ls: BslLanguageServer, params: CodeActionParams) -> list[Code
         try:
             from onec_hbk_bsl.analysis.formatter import default_formatter
 
-            formatted = default_formatter.format(content)
-            if formatted != content:
+            if (
+                _formatting_allowed(uri)
+                and (formatted := default_formatter.format(content)) != content
+            ):
                 actions.append(
                     CodeAction(
                         title="Переформатировать документ",

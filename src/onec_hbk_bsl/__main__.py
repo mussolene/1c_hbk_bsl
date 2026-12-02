@@ -37,6 +37,7 @@ import logging
 import multiprocessing
 import os
 import sys
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -209,7 +210,12 @@ def _run_format(
     if insert_spaces is not None:
         explicit["insert_spaces"] = insert_spaces
     resolved = resolve_config(cfg, **explicit)
-    files = _iter_bsl_source_files(paths, resolved)
+    config_for_directory = cache(load_config)
+    files = []
+    for path in _iter_bsl_source_files(paths, resolved):
+        absolute_path = path.resolve()
+        if config_for_directory(str(absolute_path.parent)).allows_formatting(absolute_path):
+            files.append(path)
     changed: list[Path] = []
     failed: list[tuple[Path, str]] = []
 
@@ -744,14 +750,16 @@ Examples:
 
     if args.command == "format":
         _setup_logging(args.log_level, use_rich=True)
-        sys.exit(
-            _run_format(
+        try:
+            code = _run_format(
                 args.paths or [os.getcwd()],
                 check=args.check,
                 indent_size=args.indent_size,
                 insert_spaces=args.insert_spaces,
             )
-        )
+        except ValueError as exc:
+            parser.error(str(exc))
+        sys.exit(code)
 
     if args.command == "index":
         _setup_logging(args.log_level, use_rich=True)

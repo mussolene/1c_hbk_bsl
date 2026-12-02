@@ -289,6 +289,11 @@ git config --local onec-hbk.xmlMergeDriver false
 Форматирование выделения и режим `editor.formatOnSaveMode: "modifications"`
 сохраняют наличие или отсутствие перевода строки в конце файла.
 
+Чтобы ограничить форматирование BSL по файлам и папкам, задайте
+[`format-include` и `format-exclude`](public-surface.md) в `onec-hbk-bsl.toml`.
+Они действуют при сохранении, форматировании документа и выделения и на
+отступ по Enter, который вычисляет HBK.
+
 Сообщение в панели Problems содержит конкретную причину срабатывания, например
 имя устаревшего метода и рекомендуемую замену. Повторения с одинаковыми кодом и
 причиной объединяются в одно сообщение с дополнительными расположениями.
@@ -565,6 +570,11 @@ Formatting the entire document leaves one final line ending in the existing
 LF or CRLF style when the file contains code or comments. Formatting a selection
 or using `editor.formatOnSaveMode: "modifications"` preserves whether the file
 already has a final line ending.
+
+Use [`format-include` and `format-exclude`](public-surface.md) in
+`onec-hbk-bsl.toml` to limit BSL formatting by file or folder. These settings
+apply on save, to document and selection formatting, and to indentation that
+HBK computes when you press Enter.
 
 After changing the server path or diagnostic settings, run
 `Developer: Reload Window`.

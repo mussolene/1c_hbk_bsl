@@ -3099,6 +3099,50 @@ class TestFormatting:
         ls.text_document_publish_diagnostics = MagicMock()
         return ls
 
+    @pytest.mark.parametrize(
+        ("relative_path", "allowed"),
+        [
+            ("src/Моё расширение/Module.bsl", True),
+            ("Отдельный.bsl", True),
+            ("Отдельный%20модуль.bsl", True),
+            ("src/Моё расширение/Module.gen.bsl", False),
+            ("other/Моё расширение/Module.bsl", False),
+        ],
+    )
+    def test_document_and_range_formatting_respect_file_project_filters(
+        self, tmp_path, monkeypatch, relative_path, allowed
+    ) -> None:
+        from lsprotocol.types import (
+            DocumentFormattingParams,
+            DocumentRangeFormattingParams,
+            FormattingOptions,
+            Position,
+            Range,
+            TextDocumentIdentifier,
+        )
+
+        from onec_hbk_bsl.lsp.server import on_formatting, on_range_formatting
+
+        path = tmp_path / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "onec-hbk-bsl.toml").write_text(
+            'format-include = ["src/Моё расширение", "Отдельный.bsl", "Отдельный%20модуль.bsl"]\n'
+            'format-exclude = ["*.gen.bsl"]\n',
+            encoding="utf-8",
+        )
+        ls = self._make_server(tmp_path, monkeypatch)
+        uri = path.as_uri()
+        ls._docs[uri] = "Процедура Тест()\nА = 1;\nКонецПроцедуры"
+        document = TextDocumentIdentifier(uri=uri)
+        options = FormattingOptions(tab_size=4, insert_spaces=False)
+        full = on_formatting(ls, DocumentFormattingParams(document, options))
+        lines = on_range_formatting(
+            ls,
+            DocumentRangeFormattingParams(document, Range(Position(1, 0), Position(1, 6)), options),
+        )
+        assert bool(full) == allowed
+        assert bool(lines) == allowed
+
     def test_formatting_normalises_keywords(self, tmp_path, monkeypatch) -> None:
         from unittest.mock import MagicMock
 

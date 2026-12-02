@@ -418,6 +418,46 @@ class TestMainFormat:
         assert exc_info.value.code == 0
         assert excluded.read_text(encoding="utf-8") == original
 
+    def test_format_uses_file_project_filters_for_each_path(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture
+    ) -> None:
+        original = "Процедура Тест()\nА = 1;\nКонецПроцедуры"
+        selected = [
+            tmp_path / "base" / "src" / "custom" / "one.bsl",
+            tmp_path / "base" / "special.bsl",
+            tmp_path / "extension" / "module.bsl",
+        ]
+        skipped = [
+            tmp_path / "base" / "src" / "custom" / "one.gen.bsl",
+            tmp_path / "base" / "other" / "custom" / "two.bsl",
+            tmp_path / "base" / "src" / "custom" / "vendor" / "three.bsl",
+        ]
+        for path in selected + skipped:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(original, encoding="utf-8")
+        (tmp_path / "base" / "onec-hbk-bsl.toml").write_text(
+            'format-include = ["src/custom", "special.bsl"]\n'
+            'format-exclude = ["*.gen.bsl", "src/custom/vendor/"]\n',
+            encoding="utf-8",
+        )
+        (tmp_path / "extension" / "onec-hbk-bsl.toml").write_text(
+            "format-include = []\n", encoding="utf-8"
+        )
+        argv = ["onec-hbk-bsl", "format", str(tmp_path), str(skipped[0])]
+        with patch("sys.argv", [*argv, "--check"]), pytest.raises(SystemExit) as exc_info:
+            main()
+        assert exc_info.value.code == 1
+        assert capsys.readouterr().out.splitlines() == [
+            f"would format: {path}" for path in sorted(selected)
+        ]
+        assert all(path.read_text(encoding="utf-8") == original for path in selected + skipped)
+
+        with patch("sys.argv", argv), pytest.raises(SystemExit) as exc_info:
+            main()
+        assert exc_info.value.code == 0
+        assert all(path.read_text(encoding="utf-8").endswith("\n") for path in selected)
+        assert all(path.read_text(encoding="utf-8") == original for path in skipped)
+
     def test_help_mentions_format_subcommand(self, capsys: pytest.CaptureFixture) -> None:
         with patch("sys.argv", ["onec-hbk-bsl", "--help"]):
             with pytest.raises(SystemExit) as exc_info:

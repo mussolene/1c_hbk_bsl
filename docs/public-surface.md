@@ -132,6 +132,23 @@ exclude = ["vendor", "*.gen.bsl"]
 Форматы подавления для конкретного правила приведены в
 [каталоге диагностик](diagnostic-rules.md).
 
+### Файлы для форматирования
+
+Добавьте в `onec-hbk-bsl.toml` ключи форматтера:
+
+```toml
+format-include = ["Extensions/МоёРасширение", "ОсобыйМодуль.bsl"]
+format-exclude = ["Extensions/МоёРасширение/Vendor", "*.gen.bsl"]
+```
+
+Для каждого файла CLI и VS Code берут ближайшую конфигурацию проекта.
+Пути с `/` отсчитываются от её каталога. Имена и шаблоны без `/` совпадают
+с именами файлов и папок на любой глубине. Совпадение с папкой охватывает всё
+её содержимое. Пустой или отсутствующий `format-include` допускает все файлы.
+`format-exclude` имеет приоритет, в том числе для путей, явно переданных в CLI.
+Оба ключа относятся только к форматированию. CLI также учитывает общий
+`exclude`, как и до добавления этих ключей.
+
 ## Отчёты и CI
 
 ```bash
@@ -265,6 +282,21 @@ exclude = ["vendor", "*.gen.bsl"]
 Both `BSL###` codes and compatible aliases are accepted by `select` and
 `ignore`. Rule-specific suppression forms are documented in the
 [diagnostic catalog](diagnostic-rules.md).
+
+### Formatter paths
+
+```toml
+format-include = ["Extensions/MyExtension", "SpecialModule.bsl"]
+format-exclude = ["Extensions/MyExtension/Vendor", "*.gen.bsl"]
+```
+
+The CLI and VS Code use the nearest project configuration for each file.
+Patterns with `/` are relative to its directory. Bare names and patterns
+match file and folder names at any depth. A matching folder includes all
+its contents. An empty or omitted `format-include` allows all files.
+`format-exclude` takes precedence, including for paths explicitly passed
+to the CLI. Both keys apply only to formatting. The CLI continues to apply
+the general `exclude` setting.
 
 ## Reports and CI
 

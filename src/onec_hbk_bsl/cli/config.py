@@ -15,6 +15,8 @@ select              list[str]   — run only these rule codes
 ignore              list[str]   — always-skip rule codes
 exclude             list[str]   — glob patterns for excluded paths
 index-exclude       list[str]   — index-only globs; defaults to exclude
+format-include      list[str]   — format only matching paths; empty allows all
+format-exclude      list[str]   — skip matching paths when formatting
 per-file-ignores    dict        — {"pattern": ["BSL001"]}
 format              str         — text | json | sarif
 jobs                int         — 0 = auto
@@ -113,6 +115,28 @@ class BslConfig:
     def is_index_excluded(self, file_path: str) -> bool:
         """Return True if *file_path* is excluded from the workspace symbol index."""
         return self._matches_patterns(file_path, self.index_exclude)
+
+    def allows_formatting(self, file_path: Path) -> bool:
+        """Match files and parent directories relative to the project config."""
+        include = self._format_patterns("format-include")
+        exclude = self._format_patterns("format-exclude")
+        if not include and not exclude:
+            return True
+
+        assert self.source_path is not None
+        relative = file_path.relative_to(self.source_path.parent)
+        paths = (relative, *(parent for parent in relative.parents if parent.parts))
+        return (
+            not include or any(self._matches_patterns(path.as_posix(), include) for path in paths)
+        ) and not any(self._matches_patterns(path.as_posix(), exclude) for path in paths)
+
+    def _format_patterns(self, key: str) -> list[str]:
+        value = self._data.get(key, ())
+        if not isinstance(value, (list, tuple)) or any(
+            not isinstance(pattern, str) or not pattern.strip() for pattern in value
+        ):
+            raise ValueError(f"{key} must be an array of non-empty path patterns")
+        return [pattern.rstrip("/") for pattern in value]
 
     @staticmethod
     def _matches_patterns(file_path: str, patterns: list[str]) -> bool:
@@ -515,6 +539,8 @@ def resolve_config(
         "select": None,
         "ignore": None,
         "exclude": (),
+        "format-include": (),
+        "format-exclude": (),
         "per-file-ignores": {},
         "format": "text",
         "jobs": 0,
