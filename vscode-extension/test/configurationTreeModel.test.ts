@@ -127,14 +127,15 @@ test("recognizes extension purpose and marks adopted and native objects separate
   assert.equal(root.kind, "extension");
   assert.equal(root.description, "Расширение · Дополнение");
   const documents = await branch(root, "Документы");
-  assert.deepEqual((await documents.children?.())?.slice(2).map(({ label, description }) => [label, description]), [
-    ["Продажа", "Заимствованный"],
-    ["Загрузка", "Собственный"],
+  assert.deepEqual((await documents.children?.())?.slice(2).map(({ label, extensionOwnership, description }) =>
+    [label, extensionOwnership, description]), [
+    ["Продажа", "adopted", undefined],
+    ["Загрузка", "native", undefined],
   ]);
   const sales = await branch(documents, "Продажа");
   assert.equal(await sales.moduleFile?.("ObjectModule"), undefined);
   const attributes = await branch(sales, "Реквизиты");
-  assert.equal((await branch(attributes, "Родитель")).description, "Заимствованный");
+  assert.equal((await branch(attributes, "Родитель")).extensionOwnership, "adopted");
 });
 
 test("uses different Designer branches for registers, enums, charts of accounts and tasks", async () => {

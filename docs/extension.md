@@ -43,6 +43,10 @@ Windows x64.
 записывает его в контейнер. Если `Form.bin` изменился после открытия, редактор
 отклоняет сохранение. Дерево работает до запуска сервера BSL.
 
+В ветках расширения жёлтый пазл на значке отмечает заимствованный объект.
+Собственные объекты сохраняют обычные значки своих типов. Статус можно
+посмотреть в подсказке при наведении.
+
 В доверенном Git-проекте HBK показывает рядом с объектом правило поддержки
 из `Ext/ParentConfigurations.bin` в текущем коммите. Файл читается в память
 через встроенный Git VS Code, а записи сопоставляются с UUID метаданных.
@@ -374,6 +378,9 @@ For ordinary forms, **Открыть модуль формы** opens an existing
 directly. For a `Form.bin` export, it opens the embedded BSL and writes it back
 to the container on save. Saving is rejected if the container changed since
 opening. The tree is available before the BSL server starts.
+
+A yellow puzzle badge marks adopted objects in extension branches. Native
+objects keep their usual type icons. Hover over an object to see its status.
 
 In a trusted Git workspace, HBK shows each object's support rule from the
 current commit's `Ext/ParentConfigurations.bin` next to its name. It reads

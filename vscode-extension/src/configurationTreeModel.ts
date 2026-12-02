@@ -207,6 +207,7 @@ export interface ConfigurationNode {
   label: string;
   kind: "configuration" | "extension" | "group" | "object" | "module" | "binaryForm" | "file";
   description?: string;
+  extensionOwnership?: "adopted" | "native" | "unknown";
   metadataKind?: string;
   icon?: string;
   file?: string;
@@ -294,12 +295,14 @@ class ConfigurationTree {
     category.metadataKind = kind;
     if (this.extension && nodes.length) {
       category.children = async () => {
-        // Label adopted objects when their group is opened, with bounded I/O.
+        // Resolve ownership when the group is opened, with bounded I/O.
         for (let offset = 0; offset < nodes.length; offset += 24) {
           await Promise.all(nodes.slice(offset, offset + 24).map(async (node) => {
-            if (node.description === undefined && node.file) {
+            if (node.extensionOwnership === undefined && node.file) {
               const source = await this.readMetadata(node.file);
-              node.description = source?.tag === kind ? (belongsToBase(source) ? "Заимствованный" : "Собственный") : "";
+              node.extensionOwnership = source?.tag === kind
+                ? (belongsToBase(source) ? "adopted" : "native")
+                : "unknown";
             }
           }));
         }
@@ -314,7 +317,7 @@ class ConfigurationTree {
     return {
       key, label: name, kind: "object", metadataKind: payload.tag,
       uuid: payload.uuid,
-      description: this.extension ? (belongsToBase(payload) ? "Заимствованный" : "Собственный") : undefined,
+      extensionOwnership: this.extension ? (belongsToBase(payload) ? "adopted" : "native") : undefined,
       children: children.length ? async () => {
         if (payload.tag === "TabularSection") {
           const attributes = children.find((node) => node.metadataKind === "Attribute");

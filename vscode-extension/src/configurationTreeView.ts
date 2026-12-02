@@ -79,6 +79,12 @@ const icons = {
   file: "file",
 } satisfies Record<ConfigurationNode["kind"], string>;
 
+const ownershipLabels = {
+  adopted: "Заимствованный объект",
+  native: "Собственный объект",
+  unknown: undefined,
+} satisfies Record<NonNullable<ConfigurationNode["extensionOwnership"]>, string | undefined>;
+
 class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>, vscode.Disposable {
   private readonly change = new vscode.EventEmitter<void>();
   private watchers: vscode.Disposable[] = [];
@@ -100,7 +106,8 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
   readonly onDidChangeTreeData = this.change.event;
 
   private readonly designerIcons = new Map<string, vscode.Uri>();
-  private readonly lockedIcons = new Map<string, vscode.Uri>();
+  private readonly badgedIcons = new Map<string, vscode.Uri>();
+  private readonly adoptedImage: string;
   private readonly lockImage: string;
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly logError: (message: string) => void) {
@@ -111,24 +118,27 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
       }
     }
     this.lockImage = readFileSync(vscode.Uri.joinPath(directory, "SupportLocked.png").fsPath).toString("base64");
+    // The 1C frntend_root.res overlay already positions the puzzle within its 16 px canvas.
+    this.adoptedImage = readFileSync(vscode.Uri.joinPath(directory, "ExtensionAdopted.png").fsPath).toString("base64");
   }
 
-  private designerIcon(name: string | undefined, locked: boolean): vscode.Uri | undefined {
+  private designerIcon(name: string | undefined, adopted: boolean, locked: boolean): vscode.Uri | undefined {
     const base = this.designerIcons.get(name ?? "");
-    if (!locked) return base;
-    if (!base) return this.designerIcons.get("SupportLocked");
-    const key = base.toString();
-    const cached = this.lockedIcons.get(key);
+    if (!adopted && !locked) return base;
+    if (!base && !adopted) return this.designerIcons.get("SupportLocked");
+    const key = `${base?.toString() ?? ""}:${adopted}:${locked}`;
+    const cached = this.badgedIcons.get(key);
     if (cached) return cached;
 
-    // The tree API has one image slot. Overlay the original 1C badge without resizing it.
-    const objectImage = readFileSync(base.fsPath).toString("base64");
+    // VS Code has one image slot. Compose the 1C badges in separate corners.
+    const objectImage = base ? readFileSync(base.fsPath).toString("base64") : undefined;
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">'
-      + `<image width="16" height="16" href="data:image/png;base64,${objectImage}"/>`
-      + `<image x="5" y="4" width="16" height="16" href="data:image/png;base64,${this.lockImage}"/>`
+      + (objectImage ? `<image width="16" height="16" href="data:image/png;base64,${objectImage}"/>` : "")
+      + (adopted ? `<image width="16" height="16" href="data:image/png;base64,${this.adoptedImage}"/>` : "")
+      + (locked ? `<image x="5" y="4" width="16" height="16" href="data:image/png;base64,${this.lockImage}"/>` : "")
       + '</svg>';
     const overlay = vscode.Uri.parse(`data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`);
-    this.lockedIcons.set(key, overlay);
+    this.badgedIcons.set(key, overlay);
     return overlay;
   }
 
@@ -317,7 +327,9 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
     item.id = `${root.toString()}#${node.key}`;
     item.description = node.description;
     const icon = node.icon ?? node.metadataKind ?? (node.kind === "binaryForm" ? "Form" : node.kind);
-    item.iconPath = this.designerIcon(icon, element.support === "locked") ?? new vscode.ThemeIcon(icons[node.kind]);
+    const ownership = node.extensionOwnership && ownershipLabels[node.extensionOwnership];
+    item.iconPath = this.designerIcon(icon, node.extensionOwnership === "adopted", element.support === "locked")
+      ?? new vscode.ThemeIcon(icons[node.kind]);
     if ((node.kind === "configuration" || node.kind === "extension") && this.knownRoots.length > 1) {
       item.description = `${node.description} · ${vscode.workspace.asRelativePath(root, true) || "/"}`;
     }
@@ -347,6 +359,9 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
           : { command: "vscode.open", title: "Открыть файл", arguments: [item.resourceUri] };
       }
     }
+    if (ownership) {
+      item.tooltip = [item.tooltip, ownership].filter(Boolean).join("\n");
+    }
     if (element.support) {
       const status = supportDescriptions[element.support];
       if (element.support !== "locked") {
@@ -355,7 +370,7 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
       item.tooltip = [item.tooltip, `Правило поддержки из HEAD: ${status}`].filter(Boolean).join("\n");
     }
     item.accessibilityInformation = {
-      label: [node.label, item.description, element.support === "locked" ? supportDescriptions.locked : undefined]
+      label: [node.label, item.description, ownership, element.support === "locked" ? supportDescriptions.locked : undefined]
         .filter(Boolean).join(", "),
     };
     return item;
