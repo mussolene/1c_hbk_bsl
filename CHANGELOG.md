@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.72] - 2026-12-02
+
+### Changed
+
+- В дереве расширения заимствованные объекты отмечены оригинальным жёлтым
+  пазлом Конфигуратора. Собственные объекты сохраняют обычные значки своих
+  типов, а статус объекта доступен в подсказке и экранному диктору.
+
 ## [0.8.71] - 2026-12-02
 
 ### Added
@@ -955,7 +963,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.71...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.72...HEAD
+[0.8.72]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.71...v0.8.72
 [0.8.71]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.70...v0.8.71
 [0.8.70]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.68...v0.8.70
 [0.8.68]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.67...v0.8.68
