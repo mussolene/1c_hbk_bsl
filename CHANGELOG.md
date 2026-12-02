@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.8.69] - 2026-12-02
+## [0.8.70] - 2026-12-02
 
 ### Added
 
@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Форматирование только изменённых строк сохраняет исходное состояние конца файла.
 - При недоступном LSP дерево, оглавление и сворачивание продолжают работать.
   Запрос статуса сервера имеет ограничение по времени.
+- Сборочная зависимость `cross-spawn` обновлена до версии 7.1.0.
 
 ## [0.8.68] - 2026-11-30
 
@@ -946,8 +947,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.69...HEAD
-[0.8.69]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.68...v0.8.69
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.70...HEAD
+[0.8.70]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.68...v0.8.70
 [0.8.68]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.67...v0.8.68
 [0.8.67]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.66...v0.8.67
 [0.8.66]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.65...v0.8.66
