@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Предпросмотр обычных форм 1С из `Form.bin` и именованного `Form.xml` в
+  VS Code со встроенными стандартными картинками 1С. При открытии бинарной
+  формы HBK может загрузить `oof` для текущей платформы по запросу.
+
 ## [0.8.72] - 2026-12-02
 
 ### Changed

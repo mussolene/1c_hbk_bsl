@@ -1,17 +1,5 @@
 import { posix as path } from "node:path";
-interface XmlParser {
-  ondoctype: () => void;
-  onopentag: (tag: { local: string; uri: string; attributes: Record<string, { value: string }> }) => void;
-  ontext: (text: string) => void;
-  oncdata: (text: string) => void;
-  onclosetag: () => void;
-  write(xml: string): XmlParser;
-  close(): void;
-}
-
-const sax = require("sax") as {
-  parser(strict: boolean, options: { xmlns: boolean; strictEntities: boolean }): XmlParser;
-};
+import { parseXmlTree, type XmlElement } from "./xmlTree";
 
 export interface ConfigurationFiles {
   readText(relativePath: string): Promise<string | undefined>;
@@ -23,43 +11,10 @@ export interface DirectoryEntry {
   directory: boolean;
 }
 
-interface XmlElement {
-  tag: string;
-  uuid?: string;
-  text: string;
-  children: XmlElement[];
-}
-
 function metadataPayload(xml: string): XmlElement | undefined {
-  const stack: XmlElement[] = [];
-  let root: XmlElement | undefined;
-  const parser = sax.parser(true, { xmlns: true, strictEntities: true });
-  parser.ondoctype = () => { throw new Error("DTD is unsupported"); };
-  parser.onopentag = ({ local, uri, attributes }) => {
-    const element = { tag: local, uuid: attributes.uuid?.value.toLowerCase(), text: "", children: [] };
-    const parent = stack.at(-1);
-    if (parent) {
-      parent.children.push(element);
-    } else if (local === "MetaDataObject" && uri === "http://v8.1c.ru/8.3/MDClasses") {
-      root = element;
-    }
-    stack.push(element);
-  };
-  const appendText = (text: string): void => {
-    const element = stack.at(-1);
-    if (element) {
-      element.text += text;
-    }
-  };
-  parser.ontext = appendText;
-  parser.oncdata = appendText;
-  parser.onclosetag = () => { stack.pop(); };
-  try {
-    parser.write(xml).close();
-    return root?.children[0];
-  } catch {
-    return undefined;
-  }
+  const root = parseXmlTree(xml);
+  return root?.tag === "MetaDataObject" && root.uri === "http://v8.1c.ru/8.3/MDClasses"
+    ? root.children[0] : undefined;
 }
 
 function child(element: XmlElement | undefined, tag: string): XmlElement | undefined {

@@ -111,7 +111,7 @@
       },
       {
         "command": "onecHbkBsl.openConfigurationBinaryForm",
-        "title": "Обычная форма 1С"
+        "title": "Предпросмотр обычной формы 1С"
       },
       {
         "command": "onecHbkBsl.compareManagedForm",
@@ -176,6 +176,7 @@
         { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceFilename == Rights.xml || resourceFilename =~ /^(CommandInterface|MainSectionCommandInterface|HomePageWorkArea|Predefined|Content|AdditionalIndexes|Schedule|Template)\\.xml$/ && resourceDirname =~ /Ext$/ || resourceExtname == .xml && resourceDirname =~ /(?:Subsystems|Catalogs|Documents|Enums|InformationRegisters|AccumulationRegisters|ChartsOfCharacteristicTypes|ExchangePlans|EventSubscriptions|CommonAttributes|AccountingRegisters|ChartsOfAccounts)$/", "group": "navigation" }
       ],
       "explorer/context": [
+        { "command": "onecHbkBsl.openConfigurationBinaryForm", "when": "resourceFilename == Form.bin || resourceFilename == Form.xml", "group": "1_modification" },
         { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml", "group": "1_modification" },
         { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceFilename == Rights.xml || resourceFilename =~ /^(CommandInterface|MainSectionCommandInterface|HomePageWorkArea|Predefined|Content|AdditionalIndexes|Schedule|Template)\\.xml$/ && resourceDirname =~ /Ext$/ || resourceExtname == .xml && resourceDirname =~ /(?:Subsystems|Catalogs|Documents|Enums|InformationRegisters|AccumulationRegisters|ChartsOfCharacteristicTypes|ExchangePlans|EventSubscriptions|CommonAttributes|AccountingRegisters|ChartsOfAccounts)$/", "group": "1_modification" }
       ],
@@ -217,7 +218,7 @@
         },
         {
           "command": "onecHbkBsl.openConfigurationSource",
-          "when": "view == onecHbkBsl.configurationTree && (viewItem == onecMetadataSource || viewItem == onecMetadataWithModules || viewItem == onecMetadataForm || viewItem == onecMergeableMetadataXml || viewItem == onecMergeableMetadataWithModules)",
+          "when": "view == onecHbkBsl.configurationTree && (viewItem == onecMetadataSource || viewItem == onecMetadataWithModules || viewItem == onecMetadataForm || viewItem == onecMergeableMetadataXml || viewItem == onecMergeableMetadataWithModules || viewItem == onecOrdinaryBinaryForm)",
           "group": "1_open@3"
         }
       ]
@@ -225,6 +226,12 @@
     "configuration": {
       "title": "1C HBK BSL",
       "properties": {
+        "onecHbkBsl.ordinaryFormsOofPath": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "Absolute path to oof. Leave empty to use oof on PATH or download a verified version on first Form.bin preview."
+        },
         "onecHbkBsl.serverPath": {
           "type": "string",
           "default": "onec-hbk-bsl",
@@ -321,7 +328,8 @@
   },
   "dependencies": {
     "sax": "1.6.0",
-    "vscode-languageclient": "10.1.0"
+    "vscode-languageclient": "10.1.0",
+    "yauzl": "3.4.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

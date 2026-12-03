@@ -5,6 +5,7 @@ import { ConfigurationFiles, ConfigurationNode, loadConfigurationTree, ModuleKin
 import { changeMetadataMergeDriver, compositionTemplates, mergeMetadataBranch, openMetadataComparison, protectMetadataMerges } from "./managedFormComparison";
 import { comparisonKind, objectMetadataKinds } from "./managedFormMerge";
 import { openOrdinaryFormModule, registerOrdinaryFormModuleEditor } from "./ordinaryFormModuleEditor";
+import { openOrdinaryFormPreview } from "./ordinaryFormPreview";
 
 import { CONFIGURATION_TREE_COMMANDS as commands } from "./extensionContract";
 const viewId = "onecHbkBsl.configurationTree";
@@ -347,13 +348,14 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
         }
       }
       if (!node.children) {
+        if (node.kind === "binaryForm") item.contextValue = "onecOrdinaryBinaryForm";
         if (node.file.endsWith("/Ext/Form.xml")) item.contextValue = "onecManagedFormXml";
         const comparison = comparisonKind(node.file);
         if (comparison && comparison !== "Form" && item.contextValue !== "onecMergeableMetadataWithModules") {
           item.contextValue = "onecMergeableMetadataXml";
         }
         item.command = node.kind === "binaryForm"
-          ? { command: commands.openBinaryForm, title: "Обычная форма 1С", arguments: [element] }
+          ? { command: commands.openBinaryForm, title: "Предпросмотр обычной формы 1С", arguments: [element] }
           : node.kind === "module" && node.file.endsWith("/Form.bin")
           ? { command: commands.openFormModule, title: "Открыть модуль формы", arguments: [element] }
           : { command: "vscode.open", title: "Открыть файл", arguments: [item.resourceUri] };
@@ -484,17 +486,10 @@ export function registerConfigurationTree(context: vscode.ExtensionContext, logE
       openModule("ManagerModule", element)),
     vscode.commands.registerCommand(commands.openFormModule, (element?: TreeElement) =>
       openModule("FormModule", element)),
-    vscode.commands.registerCommand(commands.openBinaryForm, async (element?: TreeElement) => {
-      if (element?.node.kind !== "binaryForm" || !element.node.file) {
-        return;
-      }
-      const openFile = "Открыть Form.bin";
-      const choice = await vscode.window.showInformationMessage(
-        "Это двоичная форма 1С. Её содержимое можно посмотреть в Конфигураторе.",
-        openFile,
-      );
-      if (choice === openFile) {
-        await vscode.commands.executeCommand("vscode.open", vscode.Uri.joinPath(element.root, element.node.file));
+    vscode.commands.registerCommand(commands.openBinaryForm, async (element?: TreeElement | vscode.Uri) => {
+      if (element instanceof vscode.Uri) return openOrdinaryFormPreview(element, context);
+      if (element?.node.kind === "binaryForm" && element.node.file) {
+        await openOrdinaryFormPreview(vscode.Uri.joinPath(element.root, element.node.file), context);
       }
     }),
     vscode.commands.registerCommand(commands.compareManagedForm, compare),

@@ -43,6 +43,23 @@ Windows x64.
 записывает его в контейнер. Если `Form.bin` изменился после открытия, редактор
 отклоняет сохранение. Дерево работает до запуска сервера BSL.
 
+Узел **Обычная форма** открывает визуальный предпросмотр `Form.bin` при
+сохранённом размере. Если `oof` ещё не установлен, при первом открытии HBK
+предложит скачать проверенную сборку для Windows x64, Linux x64 или macOS
+Intel и Apple Silicon. Распакованная версия сохраняется в кеше расширения.
+Для своей сборки можно указать полный путь в пользовательской настройке
+`onecHbkBsl.ordinaryFormsOofPath` либо добавить `oof` в PATH. Двоичная
+форма открывается в доверенной рабочей области VS Code. Для именованного
+`Form.xml`, уже полученного через `oof dump`, доступна команда
+**Предпросмотр обычной формы 1С** в контекстном меню файлов.
+
+Предпросмотр использует светлую палитру образца 1С и выводит сохранённые в XML
+явные цвета и шрифты. Показывает вкладки, колонки таблиц, изображения из
+пакета и стандартные картинки по идентификаторам 1С. В расширение включены
+294 оригинальные картинки из библиотеки платформы 8.5.1.1343.
+Обработчики BSL не запускаются.
+Для неподдерживаемых контролов отображается рамка с названием.
+
 В ветках расширения жёлтый пазл на значке отмечает заимствованный объект.
 Собственные объекты сохраняют обычные значки своих типов. Статус можно
 посмотреть в подсказке при наведении.
@@ -378,6 +395,21 @@ For ordinary forms, **Открыть модуль формы** opens an existing
 directly. For a `Form.bin` export, it opens the embedded BSL and writes it back
 to the container on save. Saving is rejected if the container changed since
 opening. The tree is available before the BSL server starts.
+
+The **Обычная форма** node opens a read-only preview of `Form.bin` at its
+saved size. If `oof` is missing, HBK offers to download a verified build on
+first use for Windows x64, Linux x64, or macOS Intel and Apple Silicon. It
+caches the installed version. To use your own build, set the absolute path in
+`onecHbkBsl.ordinaryFormsOofPath` or put `oof` on PATH. Previewing a binary
+requires a trusted workspace.
+For a named `Form.xml` produced by `oof dump`, use
+**Предпросмотр обычной формы 1С** from the file's context menu.
+
+The preview uses a reference 1C light palette and applies explicit colors and
+fonts from XML. It displays tabs, table columns, package images, and
+standard pictures by their 1C identifiers. The extension includes 294
+original pictures from the 1C:Enterprise 8.5.1.1343 picture library. Unsupported
+controls are shown as labeled placeholders.
 
 A yellow puzzle badge marks adopted objects in extension branches. Native
 objects keep their usual type icons. Hover over an object to see its status.
