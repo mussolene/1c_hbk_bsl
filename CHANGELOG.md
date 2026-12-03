@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.73] - 2026-12-03
+
 ### Added
 
 - Предпросмотр обычных форм 1С из `Form.bin` и именованного `Form.xml` в
@@ -969,7 +971,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.72...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.73...HEAD
+[0.8.73]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.72...v0.8.73
 [0.8.72]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.71...v0.8.72
 [0.8.71]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.70...v0.8.71
 [0.8.70]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.68...v0.8.70
