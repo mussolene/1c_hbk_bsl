@@ -254,10 +254,9 @@ def check(
         from onec_hbk_bsl.cli.baseline import filter_baseline, load_baseline
 
         known = load_baseline(cfg.baseline)
-        suppressed = len(all_diagnostics) - len(
-            [d for d in all_diagnostics if (Path(d.file).name, d.code, d.line) not in known]
-        )
-        all_diagnostics = filter_baseline(all_diagnostics, known)
+        remaining = filter_baseline(all_diagnostics, known, cfg.baseline)
+        suppressed = len(all_diagnostics) - len(remaining)
+        all_diagnostics = remaining
         if suppressed:
             console.print(f"[dim]Suppressed {suppressed} baseline issue(s).[/dim]")
 

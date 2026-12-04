@@ -161,6 +161,12 @@ onec-hbk-bsl check . --diff --since origin/main
 Доступны форматы `text`, `json` и `sarif`. Для постепенного внедрения можно
 использовать baseline, проверку diff и `--exit-zero`.
 
+Baseline сопоставляет замечания по относительному пути, коду правила и строке.
+Пути отсчитываются от корня Git-репозитория, в котором лежит baseline. Вне Git
+точкой отсчёта служит каталог файла baseline. Если в старом файле сохранены
+только имена модулей, пересоздайте его из принятой ревизии командой
+`onec-hbk-bsl check . --update-baseline baseline.json`.
+
 ## Language Server и MCP
 
 Language Server предоставляет диагностики, форматирование, definition,
@@ -309,6 +315,12 @@ onec-hbk-bsl check . --diff --since origin/main
 
 The supported formats are `text`, `json`, and `sarif`. Baselines, diff checks,
 and `--exit-zero` help with gradual adoption.
+
+The baseline matches diagnostics by relative path, rule code, and line.
+Paths are relative to the Git root containing the baseline, or to the
+baseline's directory outside Git. For an older baseline that stores only
+filenames, regenerate it from an accepted revision with
+`onec-hbk-bsl check . --update-baseline baseline.json`.
 
 ## Language Server and MCP
 

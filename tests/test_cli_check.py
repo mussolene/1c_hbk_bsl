@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 from concurrent.futures import Future
 from importlib import import_module
 from pathlib import Path
@@ -524,6 +526,46 @@ class TestCheckNewFeatures:
             baseline=baseline_path,
         )
         assert rc == 0
+
+    @pytest.mark.parametrize("in_git", [False, True])
+    def test_baseline_distinguishes_modules_with_same_filename(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture, in_git: bool
+    ) -> None:
+        baseline_dir = tmp_path
+        if in_git:
+            git = shutil.which("git")
+            if git is None:
+                pytest.skip("Git is unavailable")
+            subprocess.run([git, "init", "--quiet", str(tmp_path)], check=True)
+            baseline_dir = tmp_path / "ci"
+            baseline_dir.mkdir()
+
+        module_a = tmp_path / "CommonModules/A/Ext/Module.bsl"
+        module_b = tmp_path / "CommonModules/B/Ext/Module.bsl"
+        for module in (module_a, module_b):
+            module.parent.mkdir(parents=True)
+            module.write_text("Значение = Значение;\n", encoding="utf-8")
+
+        baseline = baseline_dir / "baseline.json"
+        assert check([str(module_a)], select={"BSL009"}, update_baseline=str(baseline)) == 0
+        assert json.loads(baseline.read_text(encoding="utf-8")) == [
+            {"path": "CommonModules/A/Ext/Module.bsl", "code": "BSL009", "line": 1}
+        ]
+        assert check([str(tmp_path)], format="json", select={"BSL009"}, baseline=str(baseline)) == 1
+        diagnostics = json.loads(capsys.readouterr().out)
+        assert [(d["file"], d["code"], d["line"]) for d in diagnostics] == [
+            (str(module_b.resolve()), "BSL009", 1)
+        ]
+
+    def test_legacy_baseline_requests_regeneration(self, tmp_path: Path) -> None:
+        source = _write_bsl(tmp_path, "Module.bsl", "Значение = Значение;\n")
+        baseline = tmp_path / "baseline.json"
+        baseline.write_text(
+            '[{"file": "Module.bsl", "code": "BSL009", "line": 1}]', encoding="utf-8"
+        )
+
+        with pytest.raises(ValueError, match="--update-baseline"):
+            check([str(source)], select={"BSL009"}, baseline=str(baseline))
 
     def test_config_exclude_removes_file(self, tmp_path: Path) -> None:
         _write_bsl(tmp_path, "skip.bsl", 'Пароль = "секрет123";\n')
