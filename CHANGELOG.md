@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.74] - 2026-12-04
+
 ### Added
 
 - Предпросмотр и открытие исходника `form.prettydata`, выгрузка обычной
@@ -18,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Предпросмотр обычных форм учитывает цвет панели и кнопок, показывает
   картинки в заголовке, полях ввода и на командных панелях.
+- Baseline различает одноимённые модули по относительному пути. Старый
+  baseline с одними именами файлов нужно пересоздать из принятой ревизии.
 
 ## [0.8.73] - 2026-12-03
 
@@ -983,7 +987,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.73...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.74...HEAD
+[0.8.74]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.73...v0.8.74
 [0.8.73]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.72...v0.8.73
 [0.8.72]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.71...v0.8.72
 [0.8.71]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.70...v0.8.71
