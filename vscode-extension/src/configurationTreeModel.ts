@@ -1,5 +1,6 @@
 import { posix as path } from "node:path";
 import { parseXmlTree, type XmlElement } from "./xmlTree";
+import { isNamedOrdinaryForm } from "./ordinaryFormPreviewModel";
 
 export interface ConfigurationFiles {
   readText(relativePath: string): Promise<string | undefined>;
@@ -160,7 +161,7 @@ export type ModuleKind = "ObjectModule" | "ManagerModule" | "FormModule";
 export interface ConfigurationNode {
   key: string;
   label: string;
-  kind: "configuration" | "extension" | "group" | "object" | "module" | "binaryForm" | "file";
+  kind: "configuration" | "extension" | "group" | "object" | "module" | "binaryForm" | "prettyForm" | "namedForm" | "file";
   description?: string;
   extensionOwnership?: "adopted" | "native" | "unknown";
   metadataKind?: string;
@@ -354,6 +355,15 @@ class ConfigurationTree {
       const inForm = owner === "Form" || owner === "CommonForm";
       if (inForm && entry.name === "Form.bin") {
         return [{ ...file(resource, "Обычная форма"), description: entry.name, kind: "binaryForm" }];
+      }
+      if (inForm && entry.name.toLowerCase() === "form.prettydata") {
+        return [{ ...file(resource, "Обычная форма"), description: entry.name, kind: "prettyForm" }];
+      }
+      if (inForm && entry.name === "Form.xml") {
+        const xml = await this.files.readText(resource);
+        if (xml && isNamedOrdinaryForm(parseXmlTree(xml))) {
+          return [{ ...file(resource, "Обычная форма"), description: entry.name, kind: "namedForm" }];
+        }
       }
       const label = name.toLowerCase() === "module" && ext === ".bsl" && inForm ? fileLabels.get("FormModule")
         : (name === "Form" || name === "Template") ? entry.name

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readOrdinaryFormModule, replaceOrdinaryFormModule } from "../src/ordinaryFormContainer";
+import { packPrettyDataForm, readOrdinaryFormModule, replaceOrdinaryFormModule } from "../src/ordinaryFormContainer";
 
 const end = 0x7fffffff;
 const form = Buffer.from([1, 0, 0xff, 0x17, 0x0a]);
@@ -65,4 +65,14 @@ test("rejects malformed containers, non-UTF-8 code and aliased streams", () => {
   const invalid = fixture(Buffer.from([0xff]));
   assert.throws(() => readOrdinaryFormModule(invalid));
   assert.throws(() => replaceOrdinaryFormModule(invalid, Buffer.from("")));
+});
+
+test("packs the original PrettyData bytes and an optional module into two streams", () => {
+  const raw = Buffer.from('\uFEFF{\r\n\t"Текст с { и }",\r\n\t1\r\n}');
+  const binary = packPrettyDataForm(raw, Buffer.from("\uFEFF// test\r\n"));
+  const formBlock = binary.readUInt32LE(16 + 31 + 4);
+  assert.deepEqual(binary.subarray(formBlock + 31, formBlock + 31 + raw.length), raw);
+  assert.equal(readOrdinaryFormModule(binary), "// test\n");
+  assert.equal(readOrdinaryFormModule(packPrettyDataForm(raw, Buffer.alloc(0))), "");
+  assert.throws(() => packPrettyDataForm(Buffer.from("not a form"), Buffer.alloc(0)), /PrettyData/);
 });

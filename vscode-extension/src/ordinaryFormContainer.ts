@@ -9,6 +9,11 @@ const tocEntrySize = 12;
 const descriptorNameOffset = 20;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
+interface FormStream {
+  descriptor: Buffer;
+  payload: Buffer;
+}
+
 function invalidContainer(): never {
   throw new Error("Некорректный контейнер Form.bin или неподдерживаемая структура обычной формы.");
 }
@@ -96,7 +101,26 @@ export function replaceOrdinaryFormModule(bytes: Uint8Array, contents: Uint8Arra
   const text = moduleText(contents);
   if (moduleText(module.payload) === text) return bytes;
   module.payload = Buffer.from(`\uFEFF${text.replace(/\n/g, "\r\n")}`, "utf8");
+  return writeContainer(header, entries);
+}
 
+export function packPrettyDataForm(form: Uint8Array, module: Uint8Array): Buffer {
+  const source = utf8.decode(form).trim();
+  if (!source.startsWith("{") || !source.endsWith("}")) {
+    throw new Error("PrettyData должен содержать скобочный поток обычной формы.");
+  }
+  const header = Buffer.alloc(containerHeaderSize);
+  header.writeUInt32LE(endMarker, 0);
+  header.writeUInt32LE(tocBlockSize, 4);
+  header.writeUInt32LE(2, 8);
+  const streams = [["form", form], ["module", module]] as const;
+  return writeContainer(header, streams.map(([name, payload]) => ({
+    descriptor: Buffer.concat([Buffer.alloc(descriptorNameOffset), Buffer.from(`${name}\0\0`, "utf16le")]),
+    payload: Buffer.from(payload),
+  })));
+}
+
+function writeContainer(header: Buffer, entries: FormStream[]): Buffer {
   const parts: Buffer[] = [header];
   let offset = header.length;
   const appendBlock = (payload: Buffer, size: number, capacity: number, next: number): void => {

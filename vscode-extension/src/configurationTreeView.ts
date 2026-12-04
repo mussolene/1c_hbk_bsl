@@ -77,8 +77,12 @@ const icons = {
   object: "symbol-class",
   module: "code",
   binaryForm: "file-binary",
+  prettyForm: "file-code",
+  namedForm: "file-code",
   file: "file",
 } satisfies Record<ConfigurationNode["kind"], string>;
+
+const ordinaryFormKinds = new Set<ConfigurationNode["kind"]>(["binaryForm", "prettyForm", "namedForm"]);
 
 const ownershipLabels = {
   adopted: "Заимствованный объект",
@@ -327,7 +331,8 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
       : vscode.TreeItemCollapsibleState.None);
     item.id = `${root.toString()}#${node.key}`;
     item.description = node.description;
-    const icon = node.icon ?? node.metadataKind ?? (node.kind === "binaryForm" ? "Form" : node.kind);
+    const ordinary = ordinaryFormKinds.has(node.kind);
+    const icon = node.icon ?? node.metadataKind ?? (ordinary ? "Form" : node.kind);
     const ownership = node.extensionOwnership && ownershipLabels[node.extensionOwnership];
     item.iconPath = this.designerIcon(icon, node.extensionOwnership === "adopted", element.support === "locked")
       ?? new vscode.ThemeIcon(icons[node.kind]);
@@ -348,13 +353,13 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
         }
       }
       if (!node.children) {
-        if (node.kind === "binaryForm") item.contextValue = "onecOrdinaryBinaryForm";
-        if (node.file.endsWith("/Ext/Form.xml")) item.contextValue = "onecManagedFormXml";
+        if (ordinary) item.contextValue = "onecOrdinaryFormSource";
+        else if (node.file.endsWith("/Ext/Form.xml")) item.contextValue = "onecManagedFormXml";
         const comparison = comparisonKind(node.file);
         if (comparison && comparison !== "Form" && item.contextValue !== "onecMergeableMetadataWithModules") {
           item.contextValue = "onecMergeableMetadataXml";
         }
-        item.command = node.kind === "binaryForm"
+        item.command = ordinary
           ? { command: commands.openBinaryForm, title: "Предпросмотр обычной формы 1С", arguments: [element] }
           : node.kind === "module" && node.file.endsWith("/Form.bin")
           ? { command: commands.openFormModule, title: "Открыть модуль формы", arguments: [element] }
@@ -488,7 +493,7 @@ export function registerConfigurationTree(context: vscode.ExtensionContext, logE
       openModule("FormModule", element)),
     vscode.commands.registerCommand(commands.openBinaryForm, async (element?: TreeElement | vscode.Uri) => {
       if (element instanceof vscode.Uri) return openOrdinaryFormPreview(element, context);
-      if (element?.node.kind === "binaryForm" && element.node.file) {
+      if (element?.node.file && ordinaryFormKinds.has(element.node.kind)) {
         await openOrdinaryFormPreview(vscode.Uri.joinPath(element.root, element.node.file), context);
       }
     }),

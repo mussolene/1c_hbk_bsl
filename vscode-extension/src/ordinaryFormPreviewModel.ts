@@ -20,18 +20,40 @@ const escape = (raw: string) => raw.replace(/[&<>"']/g, (char) =>
 const controls = (node: XmlElement) => child(node, "ChildItems")?.children.filter(visible) ?? [];
 type Picture = { mime: string; bytes: Buffer };
 
+export function isNamedOrdinaryForm(root: XmlElement | undefined): root is XmlElement {
+  return root?.tag === "Form" && root.uri === "" && !!root.attributes.ordinaryFormVersion?.value;
+}
+
+export function isIncompleteOrdinaryForm(form: XmlElement | undefined): boolean {
+  return ["false", "0"].includes(form?.attributes.reconstructionComplete?.value.trim() ?? "");
+}
+
+export interface PreviewActions {
+  nonce: string;
+  source: "bin" | "pretty" | "xml";
+}
+
 // Standard references whose colors are represented in the reference light palette.
 const styleColors = new Map([
   ["StyleColors.FormBackColor", "var(--form-surface)"],
   ["StyleColors.FormTextColor", "var(--form-ink)"],
   ["StyleColors.FieldBackColor", "var(--field-surface)"],
   ["StyleColors.FieldTextColor", "var(--field-ink)"],
+  ["StyleColors.ButtonBackColor", "var(--button-surface)"],
+  ["StyleColors.ButtonTextColor", "var(--button-ink)"],
+  ["StyleColors.ButtonBorderColor", "var(--edge)"],
+  ["StyleColors.BorderColor", "var(--edge)"],
+  ["StyleColors.TableHeaderBackColor", "var(--header-surface)"],
+  ["StyleColors.TableHeaderTextColor", "var(--form-ink)"],
 ]);
+const standardCommandLabels = new Map([["SaveValues", "Сохранить значения"], ["RestoreValues", "Восстановить значения"]]);
 
 function color(node: XmlElement | undefined): string | undefined {
   const attributes = node?.attributes;
   if (attributes?.kind?.value === "styleReference") {
-    return styleColors.get(attributes.styleName?.value ?? "");
+    const name = attributes.styleName?.value ?? "";
+    const webColor = /^WebColors\.([A-Za-z]+)$/.exec(name)?.[1];
+    return styleColors.get(name) ?? webColor?.toLowerCase();
   }
   if (attributes?.kind?.value !== "absolute") return;
   const rgb = ["red", "green", "blue"].map((key) => Number(attributes[key]?.value));
@@ -44,8 +66,10 @@ function appearance(node: XmlElement, prefix = "", fontTag = "Font"): string {
   const declarations: string[] = [];
   const background = color(child(node, `${prefix}BackColor`));
   const foreground = color(child(node, `${prefix}TextColor`));
+  const border = color(child(node, `${prefix}BorderColor`) ?? child(node, "BorderColor"));
   if (background) declarations.push(`background:${background}`);
   if (foreground) declarations.push(`color:${foreground}`);
+  if (border) declarations.push(`border-color:${border}`);
   const font = child(node, fontTag)?.attributes;
   if (font?.kind?.value === "absolute") {
     const face = font.faceName?.value;
@@ -64,18 +88,19 @@ export async function renderOrdinaryForm(
   xml: string,
   picture: (resource: string) => Promise<Picture | undefined>,
   standardPicture?: (name: string) => Promise<Picture | undefined>,
+  actions?: PreviewActions,
 ): Promise<string> {
   const form = parseXmlTree(xml);
-  if (form?.tag !== "Form" || form.uri || !form.attributes.ordinaryFormVersion?.value) {
+  if (!isNamedOrdinaryForm(form)) {
     throw new Error("Ожидается XML обычной формы в формате oof.");
   }
 
   let sequence = 0;
   let unsupported = 0;
-  async function imageTag(node: XmlElement, label: string, property = "Picture"): Promise<string> {
+  async function imageTag(node: XmlElement, label: string, property = "Picture", defaultPicture?: string): Promise<string> {
     const attributes = child(node, property)?.attributes;
     const resource = attributes?.resourceUri?.value;
-    const standard = attributes?.standardName?.value;
+    const standard = attributes?.standardName?.value ?? defaultPicture;
     const image = resource ? await picture(resource) : standard ? await standardPicture?.(standard) : undefined;
     return image ? `<img alt="${label}" src="data:${image.mime};base64,${image.bytes.toString("base64")}">` : "";
   }
@@ -90,10 +115,22 @@ export async function renderOrdinaryForm(
     switch (node.tag) {
       case "LabelDecoration":
         return box("label", label);
-      case "Button":
-        return box("button", `<button type="button" disabled style="${escape(appearance(node))}">${await imageTag(node, "")}${label}</button>`);
-      case "InputField":
-        return box("input", `<input aria-label="${label}" style="${escape(appearance(node))}" readonly>`);
+      case "Button": {
+        const picture = await imageTag(node, "");
+        const direction = child(node, "PictureLocation")?.attributes.member?.value;
+        const pictureLayout = direction === "Right" ? "row-reverse" : direction === "Top" ? "column" :
+          direction === "Bottom" ? "column-reverse" : "row";
+        return box("button", `<button type="button" disabled style="flex-direction:${pictureLayout};${escape(appearance(node, "Button"))}">${picture}<span>${label}</span></button>`);
+      }
+      case "InputField": {
+        const icons = await Promise.all([["ChoiceButton", "InputFieldSelect"], ["OpenButton", "InputFieldOpen"],
+          ["ClearButton", "InputFieldClear"]].map(async ([flag, asset]) => {
+          if (!["true", "1"].includes(value(node, flag))) return "";
+          const icon = await imageTag(node, "", flag, asset);
+          return icon ? `<span class="input-tool">${icon}</span>` : "";
+        }));
+        return box("input", `<input aria-label="${label}" style="${escape(appearance(node))}" readonly>${icons.join("")}`);
+      }
       case "CheckBox":
         return box("check", `<label><input type="checkbox" aria-label="${label}" disabled>${escape(value(node, "Caption") || value(node, "Title"))}</label>`);
       case "PictureDecoration": {
@@ -101,10 +138,30 @@ export async function renderOrdinaryForm(
         const standard = child(node, "Picture")?.attributes.standardName?.value;
         return box("picture", image || `<span title="Изображение недоступно">${escape(standard ?? caption(node)) || "Изображение"}</span>`);
       }
+      case "SpreadsheetDocumentField":
+        return box("document", `<div class="document-sheet" role="img" aria-label="${label}"></div><div class="document-scroll vertical" aria-hidden="true"></div><div class="document-scroll horizontal" aria-hidden="true"></div>`);
+      case "TextDocumentField":
+        return box("document", `<div class="document-sheet" role="img" aria-label="${label}"></div>`);
       case "Table": {
         const headings = (child(node, "Columns")?.children ?? []).filter(visible)
           .map((column) => `<th style="width:${Math.max(24, number(value(column, "Width"), 100))}px;${escape(appearance(column, "Header", "HeaderFont"))}">${escape(value(column, "Header") || caption(column))}</th>`).join("");
-        return box("table", `<div class="table-field" style="${escape(appearance(node, "Field", "TextFont"))}"><table><thead><tr>${headings}</tr></thead></table></div>`);
+        return box("table", `<div class="table-field" style="${escape(appearance(node, "Field", "TextFont"))}"><table><thead style="${escape(appearance(node, "Header", "HeaderFont"))}"><tr>${headings}</tr></thead></table></div>`);
+      }
+      case "CommandBar": {
+        const buttons = child(node, "Buttons")?.children.filter((button) => button.tag === "CommandBarButton") ?? [];
+        const items = await Promise.all(buttons.map(async (button) => {
+          if (button.attributes.type?.value === "Separator") return '<span class="command-separator"></span>';
+          const command = child(button, "StandardAction")?.attributes.command?.value ?? "";
+          const standardLabel = standardCommandLabels.get(command);
+          const title = escape(value(button, "Text") || value(button, "AutomaticText") || standardLabel || caption(button));
+          const representation = child(button, "Representation")?.attributes.member?.value || value(button, "Representation");
+          const picture = representation === "Text" ? "" : await imageTag(button, "", "Picture", standardLabel ? command : undefined);
+          const label = picture && representation !== "PictureText" ? "" : title;
+          const submenu = button.attributes.type?.value === "Submenu" ? '<span aria-hidden="true">▾</span>' : "";
+          return `<span class="command" title="${title}">${picture}${label}${submenu}</span>`;
+        }));
+        if (child(child(node, "Buttons"), "AutomaticButtons")) unsupported++;
+        return box("command-bar", items.join(""));
       }
       case "Panel":
       case "GroupBox": {
@@ -134,6 +191,13 @@ export async function renderOrdinaryForm(
     return output;
   }
 
+  const panel = child(form, "Panel");
+  const captionPicture = await imageTag(form, "", "CaptionPicture");
+  const fieldSurface = color(child(panel, "FieldBackColor"));
+  const fieldInk = color(child(panel, "FieldTextColor"));
+  const surfaceStyle = [panel ? appearance(panel) : "", appearance(form),
+    fieldSurface && fieldSurface !== "var(--field-surface)" ? `--field-surface:${fieldSurface}` : "",
+    fieldInk && fieldInk !== "var(--field-ink)" ? `--field-ink:${fieldInk}` : ""].filter(Boolean).join(";");
   const items = controls(form);
   const body = await drawChildren(items, 0);
   const measure = (extent: string, offset: string, minimum: number) => Math.max(minimum, ...items.map((item) => {
@@ -142,24 +206,56 @@ export async function renderOrdinaryForm(
   }));
   const width = Math.max(1, number(value(form, "Width"), measure("Width", "Left", 160)));
   const height = Math.max(1, number(value(form, "Height"), measure("Height", "Top", 80)));
+  const incomplete = isIncompleteOrdinaryForm(form);
+  const nonce = actions ? escape(actions.nonce) : "";
+  const buttons = actions ? [
+    actions.source === "xml" ? '<button data-action="edit">Открыть XML</button>' :
+      !incomplete ? '<button data-action="edit">Выгрузить XML для редактирования…</button>' : "",
+    actions.source === "pretty" ? '<button data-action="raw">Открыть PrettyData</button>' : "",
+    actions.source === "xml" && !incomplete ? '<button data-action="build">Проверить и собрать Form.bin…</button>' : "",
+  ].filter(Boolean) : [];
+  const toolbar = buttons.length ? `<nav aria-label="Действия формы">${buttons.join("\n")}</nav>` : "";
+  const script = toolbar ? `<script nonce="${nonce}">const host = acquireVsCodeApi();
+    for (const button of document.querySelectorAll("nav button[data-action]")) {
+      button.addEventListener("click", () => host.postMessage(button.dataset.action));
+    }</script>` : "";
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:${script ? `; script-src 'nonce-${nonce}'` : ""}">
 <style>
 body{padding:16px;color:var(--vscode-editor-foreground);font:13px var(--vscode-font-family)}
-h1{font-size:16px;margin:0 0 6px}p{margin:0 0 12px;color:var(--vscode-descriptionForeground)}
-.form{--form-surface:#fcfaeb;--form-ink:#594815;--field-surface:#fff;--field-ink:#242927;--edge:#b3ac86;position:relative;background:var(--form-surface);color:var(--form-ink);font:11px Arial,sans-serif;overflow:hidden}
+h1{display:flex;align-items:center;gap:6px;font-size:16px;margin:0 0 6px}h1 img{width:16px;height:16px;object-fit:contain}p{margin:0 0 12px;color:var(--vscode-descriptionForeground)}
+.notice{padding:8px 10px;color:var(--vscode-editorWarning-foreground);background:var(--vscode-editorWidget-background);border-inline-start:3px solid currentColor}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+nav button{width:auto;height:auto;padding:5px 10px;color:var(--vscode-button-foreground);background:var(--vscode-button-background);border:0;cursor:pointer}
+.form{--form-surface:#fdfbef;--form-ink:#6d5402;--field-surface:#fff;--field-ink:#000;--edge:#c0b998;--button-surface:#f7f4e4;--button-ink:#6d5402;--header-surface:#f7f4e4;position:relative;background:var(--form-surface);color:var(--form-ink);font:11px Arial,sans-serif;overflow:hidden}
 .control{position:absolute;box-sizing:border-box;overflow:hidden;font:inherit;color:inherit}
-.label,.button,.check,.picture{display:flex;align-items:center}
+.label,.button,.check,.picture,.input,.command-bar{display:flex;align-items:center}
 img{max-width:100%;max-height:100%;object-fit:contain;vertical-align:middle}
-button,.input input{box-sizing:border-box;width:100%;height:100%;padding:0 4px;font:inherit;color:inherit;border:1px solid var(--edge);border-radius:3px}
-.input input{background:var(--field-surface);color:var(--field-ink)}
-button:disabled{opacity:1;background:linear-gradient(#fff,#f8f6ea 24%,#f5f2dd 63%,#eee9ce)}
+.form button,.input input{box-sizing:border-box;width:100%;height:100%;padding:0 4px;font:inherit;color:inherit;border:1px solid var(--edge);border-radius:3px}
+.input{border:1px solid var(--edge);border-radius:3px;background:var(--field-surface)}
+.input input{min-width:0;border:0;background:transparent;color:var(--field-ink)}
+.input-tool{display:grid;place-items:center;flex:0 0 16px;height:100%;border-inline-start:1px solid var(--edge);background:var(--button-surface)}
+.input-tool img,.command img{max-width:16px;max-height:16px}
+.button button{display:flex;align-items:center;justify-content:center;gap:4px;opacity:1;background:var(--button-surface);color:var(--button-ink)}
+.button img{flex:none}
+.command-bar{gap:2px;background:var(--button-surface);padding:0 2px}
+.command{display:flex;align-items:center;gap:3px;padding:0 2px;white-space:nowrap}
+.command-separator{height:65%;border-inline-start:1px solid var(--edge);margin:0 2px}
 .check label{display:flex;align-items:center;gap:3px}
 .check input{appearance:none;box-sizing:border-box;width:12px;height:12px;margin:0;background:#fff;border:1px solid #9a946b;border-radius:3px}
-.table,.panel,.unknown{border:1px solid var(--edge)}
+.table,.panel,.unknown,.document{border:1px solid var(--edge)}
+.document{display:grid;grid-template-columns:1fr auto;grid-template-rows:1fr auto;background:var(--button-surface)}
+.document-sheet{background:var(--field-surface)}
+.document-scroll{background:var(--button-surface);position:relative}
+.document-scroll.vertical{width:15px;border-inline-start:1px solid var(--edge)}
+.document-scroll.horizontal{height:15px;border-block-start:1px solid var(--edge)}
+.document-scroll::before,.document-scroll::after{position:absolute;color:var(--edge);text-align:center;line-height:15px;width:15px}
+.document-scroll.vertical::before{content:'▴';top:0}.document-scroll.vertical::after{content:'▾';bottom:0}
+.document-scroll.horizontal::before{content:'◂';left:0}.document-scroll.horizontal::after{content:'▸';right:0}
 .table-field{height:100%;background:var(--field-surface);color:var(--field-ink)}
 table{border-collapse:collapse;min-width:100%;table-layout:fixed}
-th{text-align:left;font-weight:normal;padding:3px 5px;border:1px solid #c9c4a4;background:linear-gradient(#fafaf0,#ede8cc);white-space:nowrap}
+thead{background:var(--header-surface);color:var(--form-ink)}
+th{text-align:left;font-weight:normal;padding:3px 5px;border:1px solid var(--edge);white-space:nowrap}
 .tab{display:inline-block;height:24px}.tab>input{position:absolute;opacity:0}
 .tab>label{display:inline-block;padding:3px 8px;cursor:pointer;border:1px solid #c9c1a0;border-radius:5px 5px 0 0;background:#ebe6cc}
 .tab>input:focus-visible+label{outline:1px solid var(--vscode-focusBorder);outline-offset:-1px}
@@ -167,8 +263,10 @@ th{text-align:left;font-weight:normal;padding:3px 5px;border:1px solid #c9c4a4;b
 .page{display:none;position:absolute;inset:24px 0 0;overflow:hidden}.tab>input:checked~.page{display:block}
 .unknown{color:var(--vscode-descriptionForeground);border-style:dashed}
 </style></head><body><main>
-<h1>${escape(caption(form) || "Обычная форма 1С")}</h1>
+<h1>${captionPicture}${escape(caption(form) || "Обычная форма 1С")}</h1>
 <p>Предпросмотр при сохранённом размере. Только чтение.${unsupported ? ` Упрощённо показано элементов: ${unsupported}.` : ""}</p>
-<div class="form" style="width:${width}px;height:${height}px;${escape(appearance(form) || appearance(child(form, "Panel") ?? form, "Field"))}">${body}</div>
-</main></body></html>`;
+${incomplete ? '<p class="notice" role="status">Частичный предпросмотр. Некоторые элементы или свойства формы пропущены.</p>' : ""}
+${toolbar}
+<div class="form" style="width:${width}px;height:${height}px;${escape(surfaceStyle)}">${body}</div>
+</main>${script}</body></html>`;
 }

@@ -66,17 +66,21 @@ test("builds lazy branches in Designer order, with module actions and both form 
   const ordinaryPath = "Catalogs/Тест/Forms/Обычная/Ext/Form.bin";
   const splitPath = "Catalogs/Тест/Forms/Раздельная/Ext/module.bsl";
   const splitBinary = "Catalogs/Тест/Forms/Раздельная/Ext/Form.bin";
+  const prettyPath = "Catalogs/Тест/Forms/Pretty/Ext/form.prettydata";
+  const prettyModule = "Catalogs/Тест/Forms/Pretty/Ext/module.bsl";
+  const namedPath = "Catalogs/Тест/Forms/Named/Ext/Form.xml";
   const managedPath = "Catalogs/Тест/Forms/Управляемая/Ext/Form.xml";
   const formModule = "Catalogs/Тест/Forms/Управляемая/Ext/Form/Module.bsl";
   const { files, reads } = exportFiles({
     "Configuration.xml": xml("Configuration", "<Name>Основа</Name><ConfigurationExtensionCompatibilityMode>Version8_5_1</ConfigurationExtensionCompatibilityMode>",
       "<Sequence>Отгрузка</Sequence><Document>Продажа</Document><CommonModule>Сервер</CommonModule><Catalog>Тест</Catalog><Catalog>А</Catalog>"),
     "Catalogs/Тест.xml": xml("Catalog", "<Name>Тест</Name>", `
-      <Form>Обычная</Form><Form>Раздельная</Form><Form>Управляемая</Form>
+      <Form>Обычная</Form><Form>Раздельная</Form><Form>Управляемая</Form><Form>Pretty</Form><Form>Named</Form>
       <TabularSection><Properties><Name>Товары</Name></Properties><ChildObjects>
         <Attribute><Properties><Name>Код</Name></Properties></Attribute>
       </ChildObjects></TabularSection>`),
-  }, [managerPath, objectPath, ordinaryPath, splitPath, splitBinary, managedPath, formModule]);
+    [namedPath]: '<Form ordinaryFormVersion="2.1"/>',
+  }, [managerPath, objectPath, ordinaryPath, splitPath, splitBinary, managedPath, formModule, prettyPath, prettyModule, namedPath]);
 
   const root = await loadConfigurationTree(files, "base");
   assert.ok(root);
@@ -110,6 +114,10 @@ test("builds lazy branches in Designer order, with module actions and both form 
   assert.equal((await branch(managed, "Form.xml")).file, managedPath);
   assert.equal((await branch(managed, "Модуль формы")).file, formModule);
   assert.equal(await managed.moduleFile?.("FormModule"), formModule);
+  const pretty = await branch(forms, "Pretty");
+  assert.equal((await branch(pretty, "Обычная форма")).kind, "prettyForm");
+  assert.equal(await pretty.moduleFile?.("FormModule"), prettyModule);
+  assert.equal((await branch(await branch(forms, "Named"), "Обычная форма")).kind, "namedForm");
   const lines = await branch(await branch(catalog, "Табличные части"), "Товары");
   assert.equal((await branch(lines, "Код")).kind, "object");
 });

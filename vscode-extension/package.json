@@ -176,7 +176,7 @@
         { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceFilename == Rights.xml || resourceFilename =~ /^(CommandInterface|MainSectionCommandInterface|HomePageWorkArea|Predefined|Content|AdditionalIndexes|Schedule|Template)\\.xml$/ && resourceDirname =~ /Ext$/ || resourceExtname == .xml && resourceDirname =~ /(?:Subsystems|Catalogs|Documents|Enums|InformationRegisters|AccumulationRegisters|ChartsOfCharacteristicTypes|ExchangePlans|EventSubscriptions|CommonAttributes|AccountingRegisters|ChartsOfAccounts)$/", "group": "navigation" }
       ],
       "explorer/context": [
-        { "command": "onecHbkBsl.openConfigurationBinaryForm", "when": "resourceFilename == Form.bin || resourceFilename == Form.xml", "group": "1_modification" },
+        { "command": "onecHbkBsl.openConfigurationBinaryForm", "when": "resourceFilename == Form.bin || resourceFilename == Form.xml || resourceFilename =~ /^form\\.prettydata$/i", "group": "1_modification" },
         { "command": "onecHbkBsl.compareManagedForm", "when": "resourceFilename == Form.xml", "group": "1_modification" },
         { "command": "onecHbkBsl.compareMetadataXml", "when": "resourceFilename == Configuration.xml || resourceFilename == Rights.xml || resourceFilename =~ /^(CommandInterface|MainSectionCommandInterface|HomePageWorkArea|Predefined|Content|AdditionalIndexes|Schedule|Template)\\.xml$/ && resourceDirname =~ /Ext$/ || resourceExtname == .xml && resourceDirname =~ /(?:Subsystems|Catalogs|Documents|Enums|InformationRegisters|AccumulationRegisters|ChartsOfCharacteristicTypes|ExchangePlans|EventSubscriptions|CommonAttributes|AccountingRegisters|ChartsOfAccounts)$/", "group": "1_modification" }
       ],
@@ -218,7 +218,7 @@
         },
         {
           "command": "onecHbkBsl.openConfigurationSource",
-          "when": "view == onecHbkBsl.configurationTree && (viewItem == onecMetadataSource || viewItem == onecMetadataWithModules || viewItem == onecMetadataForm || viewItem == onecMergeableMetadataXml || viewItem == onecMergeableMetadataWithModules || viewItem == onecOrdinaryBinaryForm)",
+          "when": "view == onecHbkBsl.configurationTree && (viewItem == onecMetadataSource || viewItem == onecMetadataWithModules || viewItem == onecMetadataForm || viewItem == onecMergeableMetadataXml || viewItem == onecMergeableMetadataWithModules || viewItem == onecOrdinaryFormSource)",
           "group": "1_open@3"
         }
       ]

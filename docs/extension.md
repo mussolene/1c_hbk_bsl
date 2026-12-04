@@ -53,9 +53,25 @@ Intel и Apple Silicon. Распакованная версия сохраняе
 `Form.xml`, уже полученного через `oof dump`, доступна команда
 **Предпросмотр обычной формы 1С** в контекстном меню файлов.
 
+Для раздельной выгрузки HBK распознаёт `form.prettydata` рядом с
+`module.bsl`. Узел **Обычная форма** открывает предпросмотр, а команда
+**Открыть исходник** показывает текст PrettyData в редакторе. Для просмотра
+HBK передаёт `oof` временный двухпоточный контейнер. Если отдельного модуля
+нет, для предпросмотра используется пустой поток модуля.
+Если `oof` может разобрать форму частично, HBK показывает доступные элементы
+с предупреждением. Выгрузка редактируемого XML и сборка `Form.bin` доступны
+для полных форм. Исходный PrettyData можно открыть при любом результате.
+
+В предпросмотре `Form.bin` и PrettyData кнопка **Выгрузить XML для
+редактирования…** создаёт новый каталог `<имя формы>.oof` с именованным XML,
+модулем и доступными ресурсами. Из предпросмотра именованного XML можно
+открыть его в редакторе и выполнить **Проверить и собрать Form.bin…**.
+Сборка проверяет сохранённый пакет через `oof` и создаёт новый файл.
+
 Предпросмотр использует светлую палитру образца 1С и выводит сохранённые в XML
-явные цвета и шрифты. Показывает вкладки, колонки таблиц, изображения из
-пакета и стандартные картинки по идентификаторам 1С. В расширение включены
+цвета панелей, кнопок и таблиц, а также шрифты. Показывает вкладки, колонки
+таблиц, явные кнопки командной панели, изображения из пакета и стандартные
+картинки по идентификаторам 1С. В расширение включены
 294 оригинальные картинки из библиотеки платформы 8.5.1.1343.
 Обработчики BSL не запускаются.
 Для неподдерживаемых контролов отображается рамка с названием.
@@ -405,9 +421,24 @@ requires a trusted workspace.
 For a named `Form.xml` produced by `oof dump`, use
 **Предпросмотр обычной формы 1С** from the file's context menu.
 
-The preview uses a reference 1C light palette and applies explicit colors and
-fonts from XML. It displays tabs, table columns, package images, and
-standard pictures by their 1C identifiers. The extension includes 294
+HBK recognizes `form.prettydata` next to `module.bsl`. The ordinary form
+node opens the preview. Use **Открыть исходник** to open the PrettyData text
+in the editor. The preview uses a temporary two-stream container and an
+empty module stream when the separate module is absent.
+If `oof` can decode only part of the form, HBK shows the available controls
+with a warning. Editable XML export and `Form.bin` build require a complete
+form. The PrettyData source remains available in the editor.
+
+Use **Выгрузить XML для редактирования…** in a binary or PrettyData preview
+to create a new `<form name>.oof` directory with named XML, its module, and
+available resources. From the named XML preview, open the XML in the editor
+or use **Проверить и собрать Form.bin…** to validate the saved package with
+`oof` and create a new binary file.
+
+The preview uses a reference 1C light palette and applies panel, button and
+table colors and fonts from XML. It displays tabs, table columns, explicit
+command bar buttons, package images, and standard pictures by their 1C
+identifiers. The extension includes 294
 original pictures from the 1C:Enterprise 8.5.1.1343 picture library. Unsupported
 controls are shown as labeled placeholders.
 

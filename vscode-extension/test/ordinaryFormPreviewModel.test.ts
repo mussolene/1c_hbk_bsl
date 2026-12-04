@@ -51,6 +51,63 @@ test("rejects managed forms and XML with a document type", async () => {
   }
 });
 
+test("shows source and build actions only for the corresponding form format", async () => {
+  const xml = '<Form ordinaryFormVersion="2.1"/>';
+  const noPicture = async () => undefined;
+  for (const source of ["bin", "pretty", "xml"] as const) {
+    const html = await renderOrdinaryForm(xml, noPicture, undefined, { source, nonce: "unit-test" });
+    assert.ok(html.includes('data-action="edit"'));
+    assert.equal(html.includes('data-action="raw"'), source === "pretty");
+    assert.equal(html.includes('data-action="build"'), source === "xml");
+    assert.match(html, /script-src 'nonce-unit-test'/);
+    assert.match(html, /<script nonce="unit-test">/);
+    assert.doesNotMatch(html, /Частичный предпросмотр/);
+  }
+});
+
+test("warns about an incomplete form and keeps only source actions", async () => {
+  for (const source of ["bin", "pretty", "xml"] as const) {
+    const xml = '<Form ordinaryFormVersion="2.1" reconstructionComplete="false"><ChildItems>' +
+      '<Button name="Test"/></ChildItems></Form>';
+    const html = await renderOrdinaryForm(xml, async () => undefined, undefined, { source, nonce: "unit-test" });
+    assert.match(html, /role="status">Частичный предпросмотр/);
+    assert.match(html, /<button[^>]*disabled[^>]*><span>Test<\/span><\/button>/);
+    assert.equal(html.includes('data-action="raw"'), source === "pretty");
+    assert.equal(html.includes('data-action="edit"'), source === "xml");
+    assert.doesNotMatch(html, /data-action="build"|Выгрузить XML/);
+  }
+});
+
+test("uses the form panel and button colors and renders native pictures in their controls", async () => {
+  const pictureNames: string[] = [];
+  const html = await renderOrdinaryForm(`<Form ordinaryFormVersion="2.1">
+    <CaptionPicture standardName="Attach"/>
+    <Panel><BackColor kind="styleReference" styleName="WebColors.White"/>
+      <FieldBackColor kind="styleReference" styleName="StyleColors.FieldBackColor"/></Panel>
+    <ChildItems>
+      <Button name="Сохранить"><ButtonBackColor kind="styleReference" styleName="StyleColors.ButtonBackColor"/>
+        <ButtonTextColor kind="styleReference" styleName="WebColors.Blue"/>
+        <PictureLocation member="Right"/><Picture standardName="SaveFile"/></Button>
+      <InputField name="Выбор"><ChoiceButton>true</ChoiceButton><OpenButton>true</OpenButton></InputField>
+      <CommandBar name="Панель"><Buttons><CommandBarButton name="Обновить" type="Action">
+        <Text>Обновить</Text><Representation>PictureText</Representation><Picture standardName="Refresh"/>
+      </CommandBarButton><CommandBarButton name="Восстановить" type="Action">
+        <StandardAction command="RestoreValues"/>
+      </CommandBarButton></Buttons></CommandBar>
+      <SpreadsheetDocumentField name="Отчет"/>
+    </ChildItems></Form>`, async () => undefined, async (name) => {
+    pictureNames.push(name);
+    return { mime: "image/png", bytes: Buffer.from([1, 2, 3]) };
+  });
+  assert.deepEqual(pictureNames, ["Attach", "SaveFile", "InputFieldSelect", "InputFieldOpen", "Refresh", "RestoreValues"]);
+  assert.match(html, /class="form" style="[^"]*background:white"/);
+  assert.doesNotMatch(html, /--field-surface:var\(--field-surface\)/);
+  assert.match(html, /flex-direction:row-reverse;background:var\(--button-surface\);color:blue/);
+  assert.match(html, /class="command" title="Обновить"><img[^>]+>Обновить/);
+  assert.match(html, /class="command" title="Восстановить значения"><img[^>]+><\/span>/);
+  assert.match(html, /class="document-sheet" role="img" aria-label="Отчет"/);
+});
+
 test("embeds native standard PNG and SVG pictures by their identifiers", async () => {
   const directory = path.resolve(__dirname, "../../media/ordinary-form");
   const pictures = new Map([
