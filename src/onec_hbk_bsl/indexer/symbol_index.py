@@ -1263,16 +1263,36 @@ class SymbolIndex:
         )
         return int(row["index_policy_version"]) if row else None
 
-    def get_module_exports(self, module_name: str) -> list[dict]:
-        """Return exported symbols from the file whose stem matches *module_name* (case-insensitive)."""
+    def get_module_exports(
+        self,
+        module_name: str,
+        *,
+        member_prefix: str = "",
+        common_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Find exports of a Designer common module or a standalone module by name."""
         name_lo = module_name.casefold()
         return self._read_list(
             lambda conn: conn.execute(
-                "SELECT * FROM symbols_with_paths WHERE is_export=1 "
-                "AND (LOWER(REPLACE(REPLACE(file_path,'\\\\','/'),'.bsl','')) LIKE ? "
-                " OR  LOWER(REPLACE(REPLACE(file_path,'\\\\','/'),'.os',''))  LIKE ?) "
-                "ORDER BY name_lower LIMIT 100",
-                (f"%/{name_lo}", f"%/{name_lo}"),
+                """
+                SELECT s.* FROM symbols_with_paths s
+                WHERE s.is_export = 1 AND substr(s.name_lower, 1, length(:prefix)) = :prefix
+                  AND s.file_path IN (
+                    SELECT path FROM (
+                        SELECT path, LOWER(REPLACE(path, '\\', '/')) AS normalized FROM files
+                    )
+                    WHERE substr(normalized, -length(:common)) = :common
+                       OR substr(normalized, -length(:bsl)) = :bsl
+                       OR substr(normalized, -length(:os)) = :os
+                  )
+                ORDER BY s.name_lower, s.file_path, s.line
+                """,
+                {
+                    "common": f"/commonmodules/{name_lo}/ext/module.bsl",
+                    "bsl": None if common_only else f"/{name_lo}.bsl",
+                    "os": None if common_only else f"/{name_lo}.os",
+                    "prefix": member_prefix.casefold(),
+                },
             ).fetchall()
         )
 

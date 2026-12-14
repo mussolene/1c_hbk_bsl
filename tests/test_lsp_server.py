@@ -2337,6 +2337,72 @@ class TestHandlerFunctions:
         assert references is not None
         assert [location.uri for location in references] == [target.as_uri(), uri]
 
+    def test_common_module_navigation_and_completion_use_the_active_configuration(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        from onec_hbk_bsl.lsp.server import on_completion, on_definition, on_hover
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        paths = []
+        for root, description in (("current", "Этот модуль"), ("other", "Другой модуль")):
+            target = tmp_path / root / "CommonModules" / "Серверный_Модуль" / "Ext" / "Module.bsl"
+            target.parent.mkdir(parents=True)
+            (tmp_path / root / "Configuration.xml").write_text("<Configuration/>", encoding="utf-8")
+            target.write_text(
+                f"// {description}.\n"
+                "Процедура ПолучитьДанные() Экспорт\n"
+                "КонецПроцедуры\n"
+                "Процедура ПолучитьПриватныеДанные()\n"
+                "КонецПроцедуры\n",
+                encoding="utf-8",
+            )
+            ls.indexer.index_file(str(target))
+            paths.append(target)
+        uri = (tmp_path / "current" / "Caller.bsl").as_uri()
+        call = "серверный_модуль.ПолучитьДанные();"
+        ls._docs[uri] = (
+            f"{call}\n"
+            "серверный_модуль.ПолучитьПриватныеДанные();\n"
+            "Объект.серверный_модуль.ПолучитьДанные();\n"
+            "Процедура Проверить(Серверный_Модуль)\n"
+            f"    {call}\n"
+            "КонецПроцедуры\n"
+        )
+        pos = SimpleNamespace(line=0, character=2)
+        params = SimpleNamespace(text_document=SimpleNamespace(uri=uri), position=pos)
+
+        for character in (2, call.index(".") + 3):
+            pos.character = character
+            definition = on_definition(ls, params)
+            assert definition and [link.target_uri for link in definition] == [paths[0].as_uri()]
+            assert definition[0].target_selection_range.start.line == 1
+        hover = on_hover(ls, params)
+        assert hover and "Этот модуль" in hover.contents.value
+        pos.character = call.index(".") + 1
+        assert [item.label for item in on_completion(ls, params).items] == ["ПолучитьДанные"]
+
+        for pos.line, pos.character in (
+            (1, call.index(".") + 3),
+            (2, len("Объект.") + call.index(".") + 3),
+            (4, 4 + call.index(".") + 3),
+        ):
+            assert on_definition(ls, params) is None
+            assert on_hover(ls, params) is None
+            pos.character = (
+                len("серверный_модуль.ПолучитьПриватныеДанные")
+                if pos.line == 1
+                else pos.character - 2
+            )
+            assert on_completion(ls, params).items == []
+
+        ls._docs[uri] = f"Перем Серверный_Модуль;\n{call}\n"
+        pos.line, pos.character = 1, call.index(".") + 3
+        assert on_definition(ls, params) is None
+        pos.character -= 2
+        assert on_completion(ls, params).items == []
+
     def test_ambiguous_receiver_has_no_navigation_or_reference_target(
         self, tmp_path, monkeypatch
     ) -> None:

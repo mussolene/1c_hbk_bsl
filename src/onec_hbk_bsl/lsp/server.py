@@ -1688,6 +1688,7 @@ def on_definition(ls: BslLanguageServer, params: DefinitionParams) -> list[Locat
 
     origin_range = _word_range_at_position(content, pos.line, pos.character)
     receiver = None
+    module_symbols = None
     document_context = _get_lsp_document_context(
         ls,
         uri,
@@ -1701,10 +1702,18 @@ def on_definition(ls: BslLanguageServer, params: DefinitionParams) -> list[Locat
             pos.line,
             pos.character,
             word,
+            include_receiver=True,
         )
-        if call_fact is not None and call_fact.receiver.state != "resolved":
-            return None
-        receiver = call_fact.receiver if call_fact is not None else None
+        if call_fact is not None:
+            on_method = call_fact.callee_name.casefold() == word.casefold() and (
+                call_fact.span.start_line == pos.line
+                and call_fact.span.start_character <= pos.character < call_fact.span.end_character
+            )
+            module_symbols = _common_module_call_symbols(ls, index, uri, content, call_fact)
+            if on_method:
+                receiver = call_fact.receiver
+                if not module_symbols and receiver.state != "resolved":
+                    return None
 
     # 1. Check local scope first (parameters, Перем, loop vars, assignments).
     #    Local variables shadow same-named globals — resolve them without index.
@@ -1718,7 +1727,7 @@ def on_definition(ls: BslLanguageServer, params: DefinitionParams) -> list[Locat
         _word_end += 1
     _after = _line_text[_word_end:].lstrip()
     _is_call = _after.startswith("(")
-    if not _is_call:
+    if not _is_call and not module_symbols:
         try:
             local_vars = _cached_scope_vars(ls, uri, content, pos.line) or []
             for lv in local_vars:
@@ -1742,16 +1751,21 @@ def on_definition(ls: BslLanguageServer, params: DefinitionParams) -> list[Locat
             pass
 
     # 2. Workspace symbol index (procedures, functions, exported variables)
-    open_symbols = _open_document_method_symbols(ls, uri, content) if content else []
-    symbols = [symbol for symbol in open_symbols if symbol["name"].casefold() == word.casefold()]
-    indexed_symbols = [
-        symbol
-        for symbol in index.find_symbol(word, limit=20)
-        if not symbols or str(symbol["file_path"]) != path
-    ]
-    symbols.extend(indexed_symbols)
-    if receiver is not None:
-        symbols = _filter_symbols_for_receiver(symbols, receiver)
+    if module_symbols:
+        symbols = module_symbols
+    else:
+        open_symbols = _open_document_method_symbols(ls, uri, content) if content else []
+        symbols = [
+            symbol for symbol in open_symbols if symbol["name"].casefold() == word.casefold()
+        ]
+        indexed_symbols = [
+            symbol
+            for symbol in index.find_symbol(word, limit=20)
+            if not symbols or str(symbol["file_path"]) != path
+        ]
+        symbols.extend(indexed_symbols)
+        if receiver is not None:
+            symbols = _filter_symbols_for_receiver(symbols, receiver)
     if not symbols:
         return None
 
@@ -1853,19 +1867,76 @@ def _call_fact_at_position(
     line: int,
     character: int,
     callee_name: str,
+    *,
+    include_receiver: bool = False,
 ) -> Any | None:
-    """Return the qualified call fact whose callee contains an LSP position."""
+    """Find a qualified call by its callee or, when requested, its simple receiver."""
     name_cf = callee_name.casefold()
     for call in facts.calls:
+        if call.receiver is None:
+            continue
         span = call.span
         if (
-            call.receiver is not None
-            and call.callee_name.casefold() == name_cf
+            call.callee_name.casefold() == name_cf
             and span.start_line == line == span.end_line
             and span.start_character <= character < span.end_character
         ):
             return call
+        if include_receiver and call.receiver.expression.casefold() == name_cf:
+            span = call.receiver.span
+            if span.start_line == line == span.end_line and (
+                span.start_character <= character < span.end_character
+            ):
+                return call
     return None
+
+
+def _common_module_call_symbols(
+    ls: BslLanguageServer, index: SymbolIndex, uri: str, content: str, call: Any
+) -> list[dict[str, Any]]:
+    """Resolve unshadowed CommonModule.Method calls without guessing object members."""
+    receiver = call.receiver
+    name = receiver.expression
+    if not name.isidentifier():
+        return []
+    if receiver.state != "unknown" and not (
+        receiver.state == "resolved"
+        and tuple(candidate.casefold() for candidate in receiver.candidate_types)
+        == (name.casefold(),)
+    ):
+        return []
+    symbols = [
+        symbol
+        for symbol in _common_module_exports(
+            index, _uri_to_path(uri), name, call.callee_name, common_only=True
+        )
+        if symbol["name"].casefold() == call.callee_name.casefold()
+    ]
+    if symbols and _common_module_shadowed(ls, uri, content, receiver.span.start_line, name):
+        return []
+    return symbols
+
+
+def _common_module_shadowed(
+    ls: BslLanguageServer, uri: str, content: str, line: int, name: str
+) -> bool:
+    """A variable in the current module takes precedence over a global module name."""
+    name_cf = name.casefold()
+    locals_at_call = _cached_scope_vars(ls, uri, content, line) or ()
+    if any(var.name.casefold() == name_cf for var in locals_at_call):
+        return True
+    context = _get_lsp_document_context(ls, uri, content, allow_sync_build=False)
+    root = context.snapshot.root_node if context is not None else None
+    return root is not None and any(
+        _ast_node_text(
+            spec.child_by_field_name("name") if spec.type == "variable_spec" else spec
+        ).casefold()
+        == name_cf
+        for node in root.named_children
+        if node.type in {"var_definition", "var_statement"}
+        for spec in node.named_children
+        if spec.type in {"variable_spec", "identifier"}
+    )
 
 
 _RECEIVER_MODULE_TARGETS: dict[str, tuple[str, str]] = {
@@ -2053,6 +2124,9 @@ def on_hover(ls: BslLanguageServer, params: HoverParams) -> Hover | None:
             word,
         )
         if receiver_call is not None:
+            module_symbols = _common_module_call_symbols(ls, index, uri, content, receiver_call)
+            if module_symbols:
+                return _workspace_symbol_hover(index, module_symbols)
             if receiver_call.receiver.state == "ambiguous":
                 candidates = ", ".join(
                     f"`{candidate}`" for candidate in receiver_call.receiver.candidate_types
@@ -2918,6 +2992,45 @@ def _completion_metadata_sources(index: SymbolIndex, path: str) -> list[_Complet
     return [_CompletionMetadata(index, (owned,))]
 
 
+def _common_module_exports(
+    index: SymbolIndex,
+    path: str,
+    name: str,
+    prefix: str,
+    *,
+    common_only: bool = False,
+    metadata: SymbolIndex | _CompletionMetadata | None = None,
+) -> list[dict[str, Any]]:
+    """Keep qualified module exports within the active configuration or its bases."""
+    symbols = index.get_module_exports(name, member_prefix=prefix, common_only=common_only)
+    if not symbols:
+        return []
+    sources = (
+        [metadata]
+        if isinstance(metadata, _CompletionMetadata)
+        else (_completion_metadata_sources(index, path))
+    )
+    roots = {Path(root) for source in sources for root, _, _ in source.roots}
+    if not roots:
+        owner = next(
+            (parent for parent in Path(path).parents if (parent / "Configuration.xml").is_file()),
+            None,
+        )
+        if owner is None:
+            return symbols
+        roots.add(owner)
+    suffix = f"/commonmodules/{name.casefold()}/ext/module.bsl"
+    return [
+        symbol
+        for symbol in symbols
+        if (
+            Path(symbol["file_path"]).parents[3] in roots
+            if str(symbol["file_path"]).replace("\\", "/").casefold().endswith(suffix)
+            else Path(symbol["file_path"]).parent in roots
+        )
+    ]
+
+
 def _complete_in_configuration(
     ls: BslLanguageServer,
     params: CompletionParams,
@@ -2979,11 +3092,17 @@ def _complete_in_configuration(
             )
 
         # ---- common module dot-completion: ОбщийМодуль. → exported symbols --
-        if not items:
-            for sym in index.get_module_exports(obj_name):
+        simple_receiver = obj_name.isidentifier() and not before_dot.rstrip()[
+            : -len(obj_name)
+        ].rstrip().endswith(".")
+        if not items and simple_receiver:
+            module_exports = _common_module_exports(
+                index, path, obj_name, member_prefix, metadata=metadata
+            )
+            if module_exports and _common_module_shadowed(ls, uri, content, pos.line, obj_name):
+                module_exports = []
+            for sym in module_exports:
                 label = sym["name"]
-                if member_prefix and not label.lower().startswith(member_prefix.lower()):
-                    continue
                 kind_str = sym.get("kind", "")
                 if kind_str in _snippet_kinds:
                     insert, fmt = _make_snippet(label, sym.get("signature"))
