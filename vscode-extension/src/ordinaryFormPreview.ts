@@ -100,7 +100,8 @@ async function renderFile(xmlPath: string, bundledPictures: string, actions: Pre
     }
   };
   return renderOrdinaryForm(await readFile(xmlPath, "utf8"),
-    (resource) => readPicture(root, resource),
+    (resource, packageRelative) => readPicture(root,
+      packageRelative ? `${encodeURIComponent(path.parse(xmlPath).name)}/${resource}` : resource),
     async (name) => {
       standardFiles ??= readdir(bundledPictures, { withFileTypes: true })
         .then((entries) => new Map(entries.filter((entry) => entry.isFile() && /\.(png|svg)$/.test(entry.name))

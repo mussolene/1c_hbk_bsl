@@ -86,7 +86,7 @@ function appearance(node: XmlElement, prefix = "", fontTag = "Font"): string {
 
 export async function renderOrdinaryForm(
   xml: string,
-  picture: (resource: string) => Promise<Picture | undefined>,
+  picture: (resource: string, packageRelative?: boolean) => Promise<Picture | undefined>,
   standardPicture?: (name: string) => Promise<Picture | undefined>,
   actions?: PreviewActions,
 ): Promise<string> {
@@ -97,16 +97,24 @@ export async function renderOrdinaryForm(
 
   let sequence = 0;
   let unsupported = 0;
+  const picturePaths = new Map<string, string>();
+  for (const asset of child(form, "PictureAssets")?.children ?? []) {
+    const id = asset.attributes.id?.value;
+    const relativePath = asset.attributes.relativePath?.value;
+    if (asset.tag === "PictureAsset" && id && relativePath) picturePaths.set(id, relativePath);
+  }
   async function imageTag(node: XmlElement, label: string, property = "Picture", defaultPicture?: string): Promise<string> {
-    const attributes = child(node, property)?.attributes;
+    const reference = child(node, property);
+    const attributes = reference?.attributes;
     const resource = attributes?.resourceUri?.value;
+    const asset = picturePaths.get(reference?.text.trim() ?? "");
     const standard = attributes?.standardName?.value ?? defaultPicture;
-    const image = resource ? await picture(resource) : standard ? await standardPicture?.(standard) : undefined;
+    const image = resource ? await picture(resource) : asset ? await picture(asset, true) :
+      standard ? await standardPicture?.(standard) : undefined;
     return image ? `<img alt="${label}" src="data:${image.mime};base64,${image.bytes.toString("base64")}">` : "";
   }
   async function draw(node: XmlElement, depth: number): Promise<string> {
     if (++sequence > 4000 || depth > 64) throw new Error("Форма слишком сложна для предпросмотра.");
-    const id = sequence;
     const label = escape(caption(node));
     const pos = child(node, "Position");
     const geometry = `left:${number(value(pos, "Left"))}px;top:${number(value(pos, "Top"))}px;width:${Math.max(1, number(value(pos, "Width"), 80))}px;height:${Math.max(1, number(value(pos, "Height"), 22))}px`;
@@ -120,7 +128,8 @@ export async function renderOrdinaryForm(
         const direction = child(node, "PictureLocation")?.attributes.member?.value;
         const pictureLayout = direction === "Right" ? "row-reverse" : direction === "Top" ? "column" :
           direction === "Bottom" ? "column-reverse" : "row";
-        return box("button", `<button type="button" disabled style="flex-direction:${pictureLayout};${escape(appearance(node, "Button"))}">${picture}<span>${label}</span></button>`);
+        const title = picture ? escape(value(node, "Caption") || value(node, "Title")) : label;
+        return box("button", `<button type="button" aria-label="${label}" disabled style="flex-direction:${pictureLayout};${escape(appearance(node, "Button"))}">${picture}<span>${title}</span></button>`);
       }
       case "InputField": {
         const icons = await Promise.all([["ChoiceButton", "InputFieldSelect"], ["OpenButton", "InputFieldOpen"],
@@ -164,21 +173,8 @@ export async function renderOrdinaryForm(
         return box("command-bar", items.join(""));
       }
       case "Panel":
-      case "GroupBox": {
-        const items = controls(node);
-        const pages = items.filter((item) => item.tag === "Page");
-        let body = "";
-        for (const [index, page] of pages.entries()) {
-          const content = await drawChildren(controls(page), depth + 1);
-          const tab = `tab-${id}-${index}`;
-          const pos = child(page, "Position");
-          const left = number(value(pos, "Left"));
-          const top = 24 + number(value(pos, "Top"));
-          body += `<div class="tab"><input type="radio" name="panel-${id}" id="${tab}" ${index ? "" : "checked"}><label for="${tab}">${escape(caption(page))}</label><section class="page" style="left:${left}px;top:${top}px">${content}</section></div>`;
-        }
-        const direct = await drawChildren(items.filter((item) => item.tag !== "Page"), depth + 1);
-        return box("panel", body + direct);
-      }
+      case "GroupBox":
+        return box("panel", await drawPanelContents(controls(node), node, depth + 1));
       default:
         unsupported++;
         return box("unknown", `<span title="${escape(node.tag)}">${label || escape(node.tag)}</span>`);
@@ -191,6 +187,28 @@ export async function renderOrdinaryForm(
     return output;
   }
 
+  async function drawPanelContents(items: XmlElement[], settings: XmlElement | undefined, depth: number): Promise<string> {
+    const pages = items.filter((item) => item.tag === "Page");
+    const direct = await drawChildren(items.filter((item) => item.tag !== "Page"), depth);
+    if (!pages.length) return direct;
+    const selected = Math.max(0, pages.findIndex((page) => ["true", "1"].includes(value(page, "IsOpen"))));
+    const tabPlacement = child(settings, "ShowTabs")?.attributes.member?.value;
+    if (tabPlacement === "DontUse" || (pages.length === 1 && !tabPlacement)) {
+      return direct + await drawChildren(controls(pages[selected]), depth);
+    }
+
+    const panelId = sequence++;
+    let tabs = "";
+    for (const [index, page] of pages.entries()) {
+      // The serialized control positions are relative to their panel, including for tab pages.
+      const tabId = `tab-${panelId}-${index}`;
+      const icon = await imageTag(page, "", "TitlePicture");
+      const content = await drawChildren(controls(page), depth);
+      tabs += `<div class="tab"><input type="radio" name="panel-${panelId}" id="${tabId}" ${index === selected ? "checked" : ""}><label for="${tabId}">${icon}${escape(caption(page))}</label><section class="page">${content}</section></div>`;
+    }
+    return direct + `<div class="tabs${tabPlacement === "Bottom" ? " tabs-bottom" : ""}">${tabs}</div>`;
+  }
+
   const panel = child(form, "Panel");
   const captionPicture = await imageTag(form, "", "CaptionPicture");
   const fieldSurface = color(child(panel, "FieldBackColor"));
@@ -199,7 +217,7 @@ export async function renderOrdinaryForm(
     fieldSurface && fieldSurface !== "var(--field-surface)" ? `--field-surface:${fieldSurface}` : "",
     fieldInk && fieldInk !== "var(--field-ink)" ? `--field-ink:${fieldInk}` : ""].filter(Boolean).join(";");
   const items = controls(form);
-  const body = await drawChildren(items, 0);
+  const body = await drawPanelContents(items, panel, 0);
   const measure = (extent: string, offset: string, minimum: number) => Math.max(minimum, ...items.map((item) => {
     const pos = child(item, "Position");
     return number(value(pos, extent), 80) + number(value(pos, offset)) + 12;
@@ -256,11 +274,14 @@ img{max-width:100%;max-height:100%;object-fit:contain;vertical-align:middle}
 table{border-collapse:collapse;min-width:100%;table-layout:fixed}
 thead{background:var(--header-surface);color:var(--form-ink)}
 th{text-align:left;font-weight:normal;padding:3px 5px;border:1px solid var(--edge);white-space:nowrap}
+.tabs{position:absolute;inset:0;pointer-events:none}
+.tabs-bottom{display:flex;align-items:flex-end}
 .tab{display:inline-block;height:24px}.tab>input{position:absolute;opacity:0}
-.tab>label{display:inline-block;padding:3px 8px;cursor:pointer;border:1px solid #c9c1a0;border-radius:5px 5px 0 0;background:#ebe6cc}
+.tab>label{position:relative;z-index:1;pointer-events:auto;display:inline-block;padding:3px 8px;cursor:pointer;border:1px solid #c9c1a0;border-radius:5px 5px 0 0;background:#ebe6cc}
+.tab>label img{max-width:16px;max-height:16px;margin-inline-end:4px}
 .tab>input:focus-visible+label{outline:1px solid var(--vscode-focusBorder);outline-offset:-1px}
 .tab>input:checked+label{border-color:var(--edge);border-bottom-color:var(--form-surface);background:linear-gradient(#e9dbc0,#fff 20%,var(--form-surface))}
-.page{display:none;position:absolute;inset:24px 0 0;overflow:hidden}.tab>input:checked~.page{display:block}
+.page{display:none;position:absolute;inset:0;overflow:hidden}.page>.control{pointer-events:auto}.tab>input:checked~.page{display:block}
 .unknown{color:var(--vscode-descriptionForeground);border-style:dashed}
 </style></head><body><main>
 <h1>${captionPicture}${escape(caption(form) || "Обычная форма 1С")}</h1>

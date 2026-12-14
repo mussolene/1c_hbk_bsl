@@ -51,6 +51,34 @@ test("rejects managed forms and XML with a document type", async () => {
   }
 });
 
+test("renders root pages and resolves picture IDs exported by oof", async () => {
+  const pictures: [string, boolean | undefined][] = [];
+  const html = await renderOrdinaryForm(`<Form ordinaryFormVersion="2.1">
+    <CaptionPicture>100</CaptionPicture>
+    <PictureAssets>
+      <PictureAsset id="100" relativePath="CaptionPicture.png"/>
+      <PictureAsset id="200" relativePath="Items/Delete/Picture.png"/>
+    </PictureAssets>
+    <ChildItems><Page name="Первая"><ChildItems>
+      <Panel name="Вложенная"><ShowTabs member="DontUse"/><ChildItems>
+        <Page name="ПоУмолчанию"/><Page name="Текущая"><IsOpen>true</IsOpen><ChildItems>
+          <Button name="Удалить"><Picture>200</Picture></Button>
+        </ChildItems></Page>
+      </ChildItems></Panel>
+    </ChildItems></Page><Page name="Вторая"><IsOpen>true</IsOpen><ChildItems>
+      <LabelDecoration name="Данные"><Position><Left>12</Left><Top>8</Top></Position></LabelDecoration>
+    </ChildItems></Page></ChildItems>
+  </Form>`, async (resource, packageRelative) => {
+    pictures.push([resource, packageRelative]);
+    return { mime: "image/png", bytes: Buffer.from([1, 2, 3]) };
+  });
+  assert.deepEqual(pictures, [["CaptionPicture.png", true], ["Items/Delete/Picture.png", true]]);
+  assert.match(html, /id="tab-\d+-1" checked><label[^>]*>Вторая/);
+  assert.match(html, /class="page"><div class="control label" style="left:12px;top:8px;[^"]*">Данные/);
+  assert.match(html, /aria-label="Удалить"[^>]*><img[^>]*><span><\/span>/);
+  assert.doesNotMatch(html, /title="Page"|ПоУмолчанию/);
+});
+
 test("shows source and build actions only for the corresponding form format", async () => {
   const xml = '<Form ordinaryFormVersion="2.1"/>';
   const noPicture = async () => undefined;
