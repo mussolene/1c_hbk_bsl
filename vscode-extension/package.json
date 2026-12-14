@@ -311,7 +311,7 @@
     }
   },
   "overrides": {
-    "cross-spawn": "https://codeload.github.com/moxystudio/node-cross-spawn/tar.gz/515dc55a97592a3d96745b8ed47d084baff00f1f"
+    "cross-spawn": "https://codeload.github.com/moxystudio/node-cross-spawn/tar.gz/9bfd202a902078177b7e80d5eed4514ee6efc2d0"
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
