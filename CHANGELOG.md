@@ -7,18 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.76] - 2026-12-14
+
 ### Fixed
 
 - Сборочная зависимость `cross-spawn` обновлена до версии 7.1.2.
-
-## [0.8.75] - 2026-12-14
-
-### Fixed
-
 - Предпросмотр обычных форм показывает содержимое корневых и вложенных
   страниц, учитывает выбранную вкладку и загружает картинки из `PictureAssets`.
 - Переход к определению, подсказки и автодополнение для вызовов общих
   модулей учитывают конфигурацию открытого файла и экспортные методы.
+
+## [0.8.75] - 2026-12-14
+
+Публикация остановлена до выпуска пакетов. Исправления вошли в 0.8.76.
 
 ## [0.8.74] - 2026-12-04
 
@@ -1000,7 +1001,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.75...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.76...HEAD
+[0.8.76]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.74...v0.8.76
 [0.8.75]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.74...v0.8.75
 [0.8.74]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.73...v0.8.74
 [0.8.73]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.72...v0.8.73
