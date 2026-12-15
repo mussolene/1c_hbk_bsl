@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.77] - 2026-12-15
+
+### Added
+
+- Кнопка **Открыть XML** в предпросмотре PrettyData открывает вкладку
+  только для чтения рядом с формой. XML доступен и при частичном разборе.
+  Файлы в проекте не создаются.
+
 ## [0.8.76] - 2026-12-14
 
 ### Fixed
@@ -1001,7 +1009,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.76...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.77...HEAD
+[0.8.77]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.76...v0.8.77
 [0.8.76]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.74...v0.8.76
 [0.8.75]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.74...v0.8.75
 [0.8.74]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.73...v0.8.74
