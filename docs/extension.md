@@ -58,6 +58,10 @@ Intel и Apple Silicon. Распакованная версия сохраняе
 **Открыть исходник** показывает текст PrettyData в редакторе. Для просмотра
 HBK передаёт `oof` временный двухпоточный контейнер. Если отдельного модуля
 нет, для предпросмотра используется пустой поток модуля.
+В предпросмотре PrettyData кнопка **Открыть XML** открывает рядом с формой
+вкладку только для чтения. В ней виден XML текущего предпросмотра, даже
+при частичном разборе. Файлы в проекте не создаются.
+
 Если `oof` может разобрать форму частично, HBK показывает доступные элементы
 с предупреждением. Выгрузка редактируемого XML и сборка `Form.bin` доступны
 для полных форм. Исходный PrettyData можно открыть при любом результате.
@@ -425,6 +429,10 @@ HBK recognizes `form.prettydata` next to `module.bsl`. The ordinary form
 node opens the preview. Use **Открыть исходник** to open the PrettyData text
 in the editor. The preview uses a temporary two-stream container and an
 empty module stream when the separate module is absent.
+In the PrettyData preview, **Открыть XML** opens the current XML snapshot
+in a read-only tab beside the form, even for partially decoded forms. This
+does not create files in the project.
+
 If `oof` can decode only part of the form, HBK shows the available controls
 with a warning. Editable XML export and `Form.bin` build require a complete
 form. The PrettyData source remains available in the editor.

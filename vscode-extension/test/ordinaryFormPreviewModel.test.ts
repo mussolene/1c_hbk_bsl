@@ -85,6 +85,7 @@ test("shows source and build actions only for the corresponding form format", as
   for (const source of ["bin", "pretty", "xml"] as const) {
     const html = await renderOrdinaryForm(xml, noPicture, undefined, { source, nonce: "unit-test" });
     assert.ok(html.includes('data-action="edit"'));
+    assert.equal(html.includes('data-action="xml">Открыть XML</button>'), source === "pretty");
     assert.equal(html.includes('data-action="raw"'), source === "pretty");
     assert.equal(html.includes('data-action="build"'), source === "xml");
     assert.match(html, /script-src 'nonce-unit-test'/);
@@ -93,13 +94,14 @@ test("shows source and build actions only for the corresponding form format", as
   }
 });
 
-test("warns about an incomplete form and keeps only source actions", async () => {
+test("allows read-only XML inspection of partial PrettyData without enabling export or build", async () => {
   for (const source of ["bin", "pretty", "xml"] as const) {
     const xml = '<Form ordinaryFormVersion="2.1" reconstructionComplete="false"><ChildItems>' +
       '<Button name="Test"/></ChildItems></Form>';
     const html = await renderOrdinaryForm(xml, async () => undefined, undefined, { source, nonce: "unit-test" });
     assert.match(html, /role="status">Частичный предпросмотр/);
     assert.match(html, /<button[^>]*disabled[^>]*><span>Test<\/span><\/button>/);
+    assert.equal(html.includes('data-action="xml">Открыть XML</button>'), source === "pretty");
     assert.equal(html.includes('data-action="raw"'), source === "pretty");
     assert.equal(html.includes('data-action="edit"'), source === "xml");
     assert.doesNotMatch(html, /data-action="build"|Выгрузить XML/);

@@ -73,7 +73,18 @@ async function resolveOof(context: vscode.ExtensionContext): Promise<string | un
   return pendingInstall;
 }
 
-async function renderFile(xmlPath: string, bundledPictures: string, actions: PreviewActions): Promise<string> {
+const xmlScheme = "hbk-form-xml";
+const snapshots = new Map<string, string>();
+
+export function registerOrdinaryFormXml(context: vscode.ExtensionContext): void {
+  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(xmlScheme, {
+    provideTextDocumentContent(uri) {
+      return snapshots.get(uri.toString());
+    },
+  }));
+}
+
+async function renderFile(xmlPath: string, bundledPictures: string, actions: PreviewActions) {
   const sizeLimit = 8 * 1024 * 1024;
   if ((await stat(xmlPath)).size > sizeLimit) throw new Error("XML формы превышает 8 МБ.");
   const root = await realpath(path.dirname(xmlPath));
@@ -99,7 +110,8 @@ async function renderFile(xmlPath: string, bundledPictures: string, actions: Pre
       return undefined;
     }
   };
-  return renderOrdinaryForm(await readFile(xmlPath, "utf8"),
+  const xml = await readFile(xmlPath, "utf8");
+  const html = await renderOrdinaryForm(xml,
     (resource, packageRelative) => readPicture(root,
       packageRelative ? `${encodeURIComponent(path.parse(xmlPath).name)}/${resource}` : resource),
     async (name) => {
@@ -109,6 +121,7 @@ async function renderFile(xmlPath: string, bundledPictures: string, actions: Pre
       const file = (await standardFiles).get(name);
       return file ? readPicture(bundledPictures, file, true) : undefined;
     }, actions);
+  return { html, xml };
 }
 
 type InputKind = "bin" | "pretty" | "xml";
@@ -243,7 +256,7 @@ export async function openOrdinaryFormPreview(uri: vscode.Uri, context: vscode.E
     if (kind !== "xml" && !executable) return;
     const pictures = vscode.Uri.joinPath(context.extensionUri, "media", "ordinary-form").fsPath;
     const actions = { nonce: randomBytes(18).toString("base64"), source: kind };
-    const html = await vscode.window.withProgress({
+    const { html, xml } = await vscode.window.withProgress({
       location: vscode.ProgressLocation.Window, title: "Загрузка обычной формы 1С",
     }, async () => {
       if (!executable) return renderFile(uri.fsPath, pictures, actions);
@@ -262,13 +275,23 @@ export async function openOrdinaryFormPreview(uri: vscode.Uri, context: vscode.E
       "onecHbkBsl.ordinaryFormPreview", `Форма 1С: ${owner}`, vscode.ViewColumn.Active,
       { enableScripts: true, localResourceRoots: [] },
     );
+    const xmlUri = kind === "pretty" ? vscode.Uri.from({
+      scheme: xmlScheme, path: `/${randomBytes(12).toString("hex")}/${owner}.xml`,
+    }) : undefined;
+    if (xmlUri) snapshots.set(xmlUri.toString(), xml);
     panel.webview.html = html;
     let running = false;
     const messages = panel.webview.onDidReceiveMessage(async (message: unknown) => {
       if (running) return;
       running = true;
       try {
-        if ((message === "raw" && kind === "pretty") || (message === "edit" && kind === "xml")) {
+        if (message === "xml" && xmlUri) {
+          const document = await vscode.workspace.openTextDocument(xmlUri);
+          const existing = vscode.window.visibleTextEditors.find((editor) => editor.document === document);
+          await vscode.window.showTextDocument(document, {
+            viewColumn: existing?.viewColumn ?? vscode.ViewColumn.Beside, preview: false,
+          });
+        } else if ((message === "raw" && kind === "pretty") || (message === "edit" && kind === "xml")) {
           await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: false });
         } else if (message === "edit" && executable) {
           await exportNamedForm(executable, uri, kind, owner);
@@ -281,7 +304,10 @@ export async function openOrdinaryFormPreview(uri: vscode.Uri, context: vscode.E
         running = false;
       }
     });
-    panel.onDidDispose(() => messages.dispose());
+    panel.onDidDispose(() => {
+      messages.dispose();
+      if (xmlUri) snapshots.delete(xmlUri.toString());
+    });
   } catch (error) {
     const open = "Открыть PrettyData";
     const choice = await vscode.window.showErrorMessage(showFormError(error), ...(kind === "pretty" ? [open] : []));

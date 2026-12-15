@@ -5,7 +5,7 @@ import { ConfigurationFiles, ConfigurationNode, loadConfigurationTree, ModuleKin
 import { changeMetadataMergeDriver, compositionTemplates, mergeMetadataBranch, openMetadataComparison, protectMetadataMerges } from "./managedFormComparison";
 import { comparisonKind, objectMetadataKinds } from "./managedFormMerge";
 import { openOrdinaryFormModule, registerOrdinaryFormModuleEditor } from "./ordinaryFormModuleEditor";
-import { openOrdinaryFormPreview } from "./ordinaryFormPreview";
+import { openOrdinaryFormPreview, registerOrdinaryFormXml } from "./ordinaryFormPreview";
 
 import { CONFIGURATION_TREE_COMMANDS as commands } from "./extensionContract";
 const viewId = "onecHbkBsl.configurationTree";
@@ -428,6 +428,7 @@ class ConfigurationTreeProvider implements vscode.TreeDataProvider<TreeElement>,
 
 export function registerConfigurationTree(context: vscode.ExtensionContext, logError: (message: string) => void): void {
   registerOrdinaryFormModuleEditor(context);
+  registerOrdinaryFormXml(context);
   const provider = new ConfigurationTreeProvider(context.extensionUri, logError);
   const view = vscode.window.createTreeView(viewId, { treeDataProvider: provider });
   const markers = vscode.workspace.createFileSystemWatcher(configurationMarker);

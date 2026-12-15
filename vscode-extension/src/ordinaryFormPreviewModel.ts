@@ -227,6 +227,7 @@ export async function renderOrdinaryForm(
   const incomplete = isIncompleteOrdinaryForm(form);
   const nonce = actions ? escape(actions.nonce) : "";
   const buttons = actions ? [
+    actions.source === "pretty" ? '<button data-action="xml">Открыть XML</button>' : "",
     actions.source === "xml" ? '<button data-action="edit">Открыть XML</button>' :
       !incomplete ? '<button data-action="edit">Выгрузить XML для редактирования…</button>' : "",
     actions.source === "pretty" ? '<button data-action="raw">Открыть PrettyData</button>' : "",
