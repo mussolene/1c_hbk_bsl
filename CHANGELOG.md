@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- F12, иерархия вызовов и MCP учитывают модуль при поиске одноимённых
+  методов. Исправлены позиции вызовов в файлах с пустыми строками в начале.
+  При следующей индексации HBK обновит существующий индекс.
+
+### Added
+
+- Инструменты MCP `bsl_definition`, `bsl_callers` и `bsl_callees`
+  принимают имя вида `Модуль.Метод`. В `bsl_callers` добавлены страницы
+  прямых вызовов через `offset`, `limit` и `next_offset`.
+
 ## [0.8.79] - 2026-12-20
 
 ### Changed

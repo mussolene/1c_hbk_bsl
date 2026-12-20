@@ -802,4 +802,5 @@ def _call_to_dict(call: Any) -> dict:  # noqa: ANN401
         "callee_name": call.callee_name,
         "callee_args_count": call.callee_args_count,
         "receiver_expression": getattr(call, "receiver_expression", None),
+        "receiver_shadowed": call.receiver_shadowed,
     }

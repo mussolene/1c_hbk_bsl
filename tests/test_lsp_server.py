@@ -2720,57 +2720,122 @@ class TestHandlerFunctions:
         replaced = ls._parsed_doc_cache[uri].snapshot
         assert replaced.content_revision != snapshot.content_revision
 
-    def test_call_hierarchy_incoming_caches_repeated_caller_lookups(
-        self, tmp_path, monkeypatch
-    ) -> None:
-        from unittest.mock import MagicMock
+    def test_large_file_uses_only_matching_indexed_receiver(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
 
-        from onec_hbk_bsl.lsp.server import on_call_hierarchy_incoming
+        from lsprotocol.types import Position, TextDocumentIdentifier
+
+        from onec_hbk_bsl.lsp.server import on_definition
 
         ls = self._make_server(tmp_path, monkeypatch)
-        ls.symbol_index.find_callers = lambda name, limit=200: [  # type: ignore[method-assign]
-            {
-                "caller_file": "/workspace/a.bsl",
-                "caller_line": 3,
-                "caller_character": 10,
-                "caller_name": "ОбработатьЗаказ",
-                "callee_name": "Цель",
-            },
-            {
-                "caller_file": "/workspace/a.bsl",
-                "caller_line": 7,
-                "caller_character": 12,
-                "caller_name": "ОбработатьЗаказ",
-                "callee_name": "Цель",
-            },
+        for name in ("Склад", "Товар"):
+            target = tmp_path / "CommonModules" / name / "Ext" / "Module.bsl"
+            target.parent.mkdir(parents=True)
+            target.write_text("Процедура Найти() Экспорт\nКонецПроцедуры\n", encoding="utf-8")
+            ls.indexer.index_file(str(target))
+        caller = tmp_path / "Вызов.bsl"
+        source = "\n  Товар.Найти();\nПроцедура Тест(Товар)\n  Товар.Найти();\nКонецПроцедуры"
+        caller.write_text(source, encoding="utf-8")
+        ls.indexer.index_file(str(caller))
+        monkeypatch.setattr("onec_hbk_bsl.lsp.server._SYNC_LOCAL_SCOPE_PARSE_MAX_BYTES", 1)
+        uri = caller.as_uri()
+        ls._docs[uri] = source
+        params = SimpleNamespace(
+            text_document=TextDocumentIdentifier(uri=uri), position=Position(line=1, character=9)
+        )
+        links = on_definition(ls, params)
+        assert links and [link.target_uri for link in links] == [target.as_uri()]
+        params.position.line = 3
+        assert on_definition(ls, params) is None
+        params.position.line = 1
+        ls._docs[uri] = source.replace("Товар", "Склад")
+        assert on_definition(ls, params) is None
+
+    def test_manager_call_uses_collection_and_owner(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from lsprotocol.types import Position, TextDocumentIdentifier
+
+        from onec_hbk_bsl.lsp.server import on_definition
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        for folder in ("Documents", "Catalogs"):
+            target = tmp_path / folder / "Пример" / "Ext" / "ManagerModule.bsl"
+            target.parent.mkdir(parents=True)
+            target.write_text("Процедура Выборка() Экспорт\nКонецПроцедуры\n", encoding="utf-8")
+            ls.indexer.index_file(str(target))
+        caller = tmp_path / "Caller.bsl"
+        source = "Справочники.Пример.Выборка();\nCatalogs.Пример.Выборка();\n"
+        caller.write_text(source, encoding="utf-8")
+        ls.indexer.index_file(str(caller))
+        ls._docs[caller.as_uri()] = source
+        for line, text in enumerate(source.splitlines()):
+            params = SimpleNamespace(
+                text_document=TextDocumentIdentifier(uri=caller.as_uri()),
+                position=Position(line=line, character=text.index("Выборка") + 1),
+            )
+            links = on_definition(ls, params)
+            assert links and [link.target_uri for link in links] == [target.as_uri()]
+        rows = ls.symbol_index.find_callees(str(caller))
+        assert [row["callee_file"] for row in rows] == [str(target), str(target)]
+
+    def test_module_call_links_agree_in_both_directions(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from lsprotocol.types import CallHierarchyPrepareParams, Position, TextDocumentIdentifier
+
+        from onec_hbk_bsl.lsp.server import (
+            on_call_hierarchy_incoming,
+            on_call_hierarchy_outgoing,
+            on_definition,
+            on_prepare_call_hierarchy,
+        )
+
+        ls = self._make_server(tmp_path, monkeypatch)
+
+        def module(root, name, text):
+            path = tmp_path / root / "CommonModules" / name / "Ext" / "Module.bsl"
+            path.parent.mkdir(parents=True)
+            (tmp_path / root / "Configuration.xml").write_text("<Configuration/>")
+            path.write_text(text, encoding="utf-8")
+            ls.indexer.index_file(str(path))
+            return path
+
+        export = "Процедура Найти() Экспорт\nКонецПроцедуры\n"
+        for i in range(24):
+            module("base", f"Другой{i}", export)
+        module("second", "Поиск", export)
+        target = module("base", "Поиск", export)
+        source = (
+            "\n\nПроцедура Проверить()\n    поиск.Найти();\n    ПОИСК.Найти();\n"
+            "    Другой1.Найти();\nКонецПроцедуры\n"
+            "Процедура Локальная(Поиск)\n    Поиск.Найти();\nКонецПроцедуры\n"
+        )
+        other = module("second", "Вызов", source)
+        caller = module("base", "Вызов", source)
+        uri = caller.as_uri()
+        ls._docs[uri] = source
+        params = CallHierarchyPrepareParams(
+            text_document=TextDocumentIdentifier(uri=uri), position=Position(line=3, character=12)
+        )
+        links = on_definition(ls, params)
+        assert links and [link.target_uri for link in links] == [target.as_uri()]
+        items = on_prepare_call_hierarchy(ls, params)
+        assert items and [item.uri for item in items] == [target.as_uri()]
+        incoming = on_call_hierarchy_incoming(ls, SimpleNamespace(item=items[0]))
+        assert incoming and [edge.from_.uri for edge in incoming] == [uri]
+        assert incoming[0].from_.uri != other.as_uri()
+        assert [(r.start.line, r.start.character) for r in incoming[0].from_ranges] == [
+            (3, 10),
+            (4, 10),
         ]
-        calls = {"count": 0}
-
-        def _find_symbol(name, limit=20, file_filter=None, fuzzy=False):  # type: ignore[no-untyped-def]
-            calls["count"] += 1
-            if name == "ОбработатьЗаказ":
-                return [
-                    {
-                        "name": "ОбработатьЗаказ",
-                        "kind": "function",
-                        "file_path": "/workspace/a.bsl",
-                        "line": 1,
-                        "character": 0,
-                        "end_line": 5,
-                        "end_character": 0,
-                        "signature": "Function ОбработатьЗаказ()",
-                    }
-                ]
-            return []
-
-        ls.symbol_index.find_symbol = _find_symbol  # type: ignore[method-assign]
-
-        params = MagicMock()
-        params.item.name = "Цель"
-        result = on_call_hierarchy_incoming(ls, params)
-        assert result is not None
-        assert len(result) == 2
-        assert calls["count"] == 1
+        outgoing = on_call_hierarchy_outgoing(ls, SimpleNamespace(item=incoming[0].from_))
+        assert outgoing and len(outgoing) == 2
+        assert outgoing[0].to.uri == target.as_uri()
+        assert outgoing[0].from_ranges == incoming[0].from_ranges
+        params.position = Position(line=8, character=12)
+        assert on_definition(ls, params) is None
+        assert on_prepare_call_hierarchy(ls, params) is None
 
     def test_call_hierarchy_outgoing_caches_repeated_callee_lookups(
         self, tmp_path, monkeypatch
@@ -2780,20 +2845,19 @@ class TestHandlerFunctions:
         from onec_hbk_bsl.lsp.server import on_call_hierarchy_outgoing
 
         ls = self._make_server(tmp_path, monkeypatch)
-        ls.symbol_index.find_callees = lambda caller_file, caller_name=None, caller_line=None: [  # type: ignore[method-assign]
-            {
-                "caller_file": "/workspace/a.bsl",
-                "caller_line": 3,
-                "caller_character": 10,
-                "callee_name": "ЗаписатьЛог",
-            },
-            {
-                "caller_file": "/workspace/a.bsl",
-                "caller_line": 7,
-                "caller_character": 12,
-                "callee_name": "ЗаписатьЛог",
-            },
-        ]
+        ls.symbol_index.upsert_file(
+            "/workspace/a.bsl",
+            [],
+            [
+                {
+                    "caller_line": line,
+                    "caller_character": column,
+                    "caller_name": "ОбработатьЗаказ",
+                    "callee_name": "ЗаписатьЛог",
+                }
+                for line, column in [(3, 10), (7, 12)]
+            ],
+        )
         calls = {"count": 0}
 
         def _find_symbol(name, limit=20, file_filter=None, fuzzy=False):  # type: ignore[no-untyped-def]
@@ -2804,6 +2868,7 @@ class TestHandlerFunctions:
                         "name": "ЗаписатьЛог",
                         "kind": "procedure",
                         "file_path": "/workspace/log.bsl",
+                        "is_export": True,
                         "line": 10,
                         "character": 0,
                         "end_line": 12,
@@ -2820,7 +2885,8 @@ class TestHandlerFunctions:
         params.item.uri = "file:///workspace/a.bsl"
         result = on_call_hierarchy_outgoing(ls, params)
         assert result is not None
-        assert len(result) == 2
+        assert len(result) == 1
+        assert len(result[0].from_ranges) == 2
         assert calls["count"] == 1
 
     def test_on_completion_empty_content(self, tmp_path, monkeypatch) -> None:

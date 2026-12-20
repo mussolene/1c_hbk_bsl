@@ -565,7 +565,7 @@ def create_mcp_app(
     )
     @workspace_tool(heavy=True)
     def bsl_callers(
-        symbol_name: Annotated[str, "Name of the procedure or function to find callers of"],
+        symbol_name: Annotated[str, "Procedure or function name, optionally Module.Method"],
         depth: Annotated[int, "How many levels of callers to traverse (default 3)"] = 3,
         file_filter: Annotated[
             str | None,
@@ -576,6 +576,8 @@ def create_mcp_app(
         workspace_root: Annotated[
             str | None, "Workspace root for resolving index DB and relative file paths"
         ] = None,
+        offset: Annotated[int, "Skip this many direct call sites"] = 0,
+        limit: Annotated[int, "Direct call sites per page (1 to 200)"] = 20,
     ) -> dict:
         """
         Return a tree of callers for *symbol_name* up to *depth* levels deep.
@@ -585,13 +587,22 @@ def create_mcp_app(
             depth:       Recursion depth for the callers tree (default 3).
             file_filter: Restrict definition resolution to a specific owner file.
         """
+        if offset < 0 or not 1 <= limit <= 200:
+            raise ValueError("Expected offset >= 0 and limit between 1 and 200")
         graph = build_call_graph(
-            get_workspace(workspace_root).index, symbol_name, depth=depth, file_filter=file_filter
+            get_workspace(workspace_root).index,
+            symbol_name,
+            depth=depth,
+            file_filter=file_filter,
+            caller_offset=offset,
+            caller_limit=limit,
+            include_callees=False,
         )
         result = {
             "symbol_name": symbol_name,
             "definition": graph["definition"],
             "callers": graph["callers"],
+            "next_offset": graph.get("next_offset"),
         }
         if graph.get("ambiguous"):
             result["ambiguous"] = True
@@ -617,8 +628,8 @@ def create_mcp_app(
     )
     @workspace_tool(heavy=True)
     def bsl_callees(
-        symbol_name: Annotated[str, "Name of the procedure or function to inspect"],
-        depth: Annotated[int, "How many call levels to traverse (default 3)"] = 3,
+        symbol_name: Annotated[str, "Procedure or function name, optionally Module.Method"],
+        depth: Annotated[int, "Reserved for compatibility. Returns direct callees."] = 3,
         file_filter: Annotated[
             str | None,
             "Optional: restrict definition resolution to files matching this substring "
@@ -634,11 +645,11 @@ def create_mcp_app(
 
         Args:
             symbol_name: The procedure/function to inspect.
-            depth:       How deep to follow the call chain (default 3).
+            depth:       Reserved for compatibility. Only direct callees are returned.
             file_filter: Restrict definition resolution to a specific owner file.
         """
         graph = build_call_graph(
-            get_workspace(workspace_root).index, symbol_name, depth=depth, file_filter=file_filter
+            get_workspace(workspace_root).index, symbol_name, depth=0, file_filter=file_filter
         )
         result = {
             "symbol_name": symbol_name,
@@ -702,7 +713,7 @@ def create_mcp_app(
     )
     @workspace_tool()
     def bsl_definition(
-        symbol_name: Annotated[str, "Exact symbol name to look up"],
+        symbol_name: Annotated[str, "Exact symbol name or Module.Method"],
         file_filter: Annotated[
             str | None, "Optional: restrict to files whose path contains this string"
         ] = None,
@@ -716,7 +727,7 @@ def create_mcp_app(
         Returns a list of definition locations (file, line, signature).
         Multiple results possible if the name is defined in multiple files.
         """
-        rows = get_workspace(workspace_root).index.find_symbol(
+        rows, _ = get_workspace(workspace_root).index.find_symbol_candidates(
             symbol_name, file_filter=file_filter, limit=10
         )
         return {

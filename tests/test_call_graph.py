@@ -390,7 +390,7 @@ class TestBuildCallGraph:
         build_call_graph(mock_index, "ОбработатьЗаказ")
 
         mock_index.find_callers.assert_called_once_with(
-            "ОбработатьЗаказ", limit=20, scope_file="/ws/orders.bsl", receiver_name=None
+            "ОбработатьЗаказ", limit=21, scope_file="/ws/orders.bsl", target_file="/ws/orders.bsl"
         )
 
     def test_exported_definition_leaves_callers_unscoped(self) -> None:
@@ -415,7 +415,7 @@ class TestBuildCallGraph:
         build_call_graph(mock_index, "ОбработатьЗаказ")
 
         mock_index.find_callers.assert_called_once_with(
-            "ОбработатьЗаказ", limit=20, scope_file=None, receiver_name=None
+            "ОбработатьЗаказ", limit=21, scope_file=None, target_file="/ws/orders.bsl"
         )
 
     def test_callees_populated_from_index(self) -> None:
@@ -502,6 +502,42 @@ class TestBuildCallGraph:
         assert "ambiguous" not in result
         assert result["definition"]["file"] == "/ws/ObjectA.bsl"
         assert [c["caller_file"] for c in result["callers"]] == ["/ws/ObjectA.bsl"]
+
+    def test_recursive_callers_preserve_module_for_same_named_intermediates(self, symbol_index):
+        from onec_hbk_bsl.analysis.call_graph import build_call_graph
+
+        def module(name, method, receivers):
+            path = f"/ws/CommonModules/{name}/Ext/Module.bsl"
+            symbol_index.upsert_file(
+                path,
+                [
+                    {
+                        "name": method,
+                        "kind": "procedure",
+                        "is_export": True,
+                        "line": 1,
+                        "end_line": 6,
+                    }
+                ],
+                [
+                    {
+                        "caller_name": method,
+                        "callee_name": callee,
+                        "receiver_expression": receiver,
+                        "caller_line": line,
+                    }
+                    for line, (receiver, callee) in enumerate(receivers, 2)
+                ],
+            )
+
+        module("Цель", "Готово", [])
+        for name in ("А", "Б"):
+            module(name, "Шаг", [("Цель", "Готово")])
+            module("Источник" + name, "Старт" + name, [(name, "Шаг")])
+        graph = build_call_graph(symbol_index, "Цель.Готово", depth=2)
+        assert [
+            [row["caller_name"] for row in branch["callers"]] for branch in graph["callers"]
+        ] == [["СтартА"], ["СтартБ"]]
 
     def test_qualified_callers_attributed_to_matching_exported_definition(
         self, symbol_index: Any

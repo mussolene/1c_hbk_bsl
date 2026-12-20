@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from onec_hbk_bsl.analysis.lsp_positions import utf8_byte_offset_to_lsp_character
+from onec_hbk_bsl.analysis.lsp_positions import root_source_lines, utf8_byte_offset_to_lsp_character
 
 # Regex fallbacks (used when tree-sitter node types differ)
 _RE_PROC_HEADER = re.compile(
@@ -94,14 +94,7 @@ def extract_symbols(tree: Any, file_path: str) -> list[Symbol]:
 def _extract_from_ts(tree: Any, file_path: str) -> list[Symbol]:
     """Extract symbols using tree-sitter node types."""
     symbols: list[Symbol] = []
-    source_bytes: bytes = tree.root_node.text if hasattr(tree.root_node, "text") else b""
-
-    # Collect source lines for doc-comment extraction
-    try:
-        source_lines = source_bytes.decode("utf-8", errors="replace").splitlines()
-    except Exception:
-        source_lines = []
-
+    source_lines = root_source_lines(tree.root_node)
     _visit_node(tree.root_node, symbols, file_path, source_lines, container=None)
     return sorted(symbols, key=lambda s: s.line)
 

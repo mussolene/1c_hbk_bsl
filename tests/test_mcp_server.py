@@ -833,6 +833,39 @@ class TestBslReferences:
 
 
 class TestBslCallGraphAmbiguity:
+    def test_qualified_calls_and_incoming_pages(self, tmp_path: Path) -> None:
+        tools = _tool_fns(_make_app(tmp_path))
+        paths = {}
+        for module, content in (
+            ("Один", "Процедура Поиск() Экспорт\nКонецПроцедуры"),
+            ("Два", "Процедура Поиск() Экспорт\nКонецПроцедуры"),
+            ("Три", "Процедура Поиск()\nКонецПроцедуры"),
+            (
+                "Вызов",
+                "\nПроцедура Старт() Экспорт\n"
+                + "Два.Поиск();\n" * 23
+                + "Один.Поиск();\nОДИН.Поиск();\nТри.Поиск();\nКонецПроцедуры",
+            ),
+        ):
+            f = tmp_path / "CommonModules" / module / "Ext" / "Module.bsl"
+            f.parent.mkdir(parents=True)
+            f.write_text(content, encoding="utf-8")
+            paths[module] = str(f)
+            tools["bsl_index_file"].fn(file_path=str(f), workspace_root=str(tmp_path))
+        args = dict(symbol_name="ОДИН.Поиск", workspace_root=str(tmp_path))
+        defs = tools["bsl_definition"].fn(**args)
+        assert [d["file_path"] for d in defs["definitions"]] == [paths["Один"]]
+        first = tools["bsl_callers"].fn(**args, limit=1)
+        assert [c["caller_line"] for c in first["callers"]] == [26]
+        assert first["next_offset"] == 1
+        second = tools["bsl_callers"].fn(**args, limit=1, offset=first["next_offset"])
+        assert [c["caller_line"] for c in second["callers"]] == [27]
+        assert second["next_offset"] is None
+        outgoing = tools["bsl_callees"].fn(symbol_name="Вызов.Старт", workspace_root=str(tmp_path))
+        assert [c["callee_file"] for c in outgoing["callees"]] == (
+            [paths["Два"]] * 23 + [paths["Один"]] * 2 + [None]
+        )
+
     def test_call_tools_report_stable_ambiguity_contract(self, tmp_path: Path) -> None:
         first = _make_bsl(
             tmp_path,

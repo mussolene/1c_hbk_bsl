@@ -196,7 +196,7 @@ from onec_hbk_bsl.indexer.metadata_registry import (
     METADATA_ROOT_NAME,
     METADATA_ROOT_NAME_CF,
 )
-from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
+from onec_hbk_bsl.indexer.symbol_index import CallResolver, SymbolIndex
 from onec_hbk_bsl.lsp.document_state import (
     DiagnosticCacheKey,
     DiagnosticRun,
@@ -1671,107 +1671,10 @@ def on_definition(ls: BslLanguageServer, params: DefinitionParams) -> list[Locat
     Peek Definition:  Alt+F12
     Go to Definition: F12  (navigates when one result, shows picker otherwise)
     """
-    uri = params.text_document.uri
-    pos = params.position
-
-    content = ls._doc_get(uri, "")
-    word = _word_at_position(content, pos.line, pos.character)
-    if not word:
+    resolved = _definition_targets(ls, params)
+    if not resolved:
         return None
-
-    path = _uri_to_path(uri)
-    try:
-        index = ls.symbol_index_for_path(path)
-    except ValueError:
-        logger.debug("LSP: skipping definition outside workspace: %s", uri)
-        return None
-
-    origin_range = _word_range_at_position(content, pos.line, pos.character)
-    receiver = None
-    module_symbols = None
-    document_context = _get_lsp_document_context(
-        ls,
-        uri,
-        content,
-        allow_sync_build=_allow_sync_local_scope_parse(content),
-        source_path=path,
-    )
-    if document_context is not None:
-        call_fact = _call_fact_at_position(
-            _lsp_semantic_facts(ls, path, document_context),
-            pos.line,
-            pos.character,
-            word,
-            include_receiver=True,
-        )
-        if call_fact is not None:
-            on_method = call_fact.callee_name.casefold() == word.casefold() and (
-                call_fact.span.start_line == pos.line
-                and call_fact.span.start_character <= pos.character < call_fact.span.end_character
-            )
-            module_symbols = _common_module_call_symbols(ls, index, uri, content, call_fact)
-            if on_method:
-                receiver = call_fact.receiver
-                if not module_symbols and receiver.state != "resolved":
-                    return None
-
-    # 1. Check local scope first (parameters, Перем, loop vars, assignments).
-    #    Local variables shadow same-named globals — resolve them without index.
-    #    EXCEPTION: if the cursor is on a function call (word followed by '('),
-    #    skip local variable lookup so `Foo = Foo()` navigates to the function.
-    _line_text = content.splitlines()[pos.line] if pos.line < len(content.splitlines()) else ""
-    _word_end = pos.character
-    while _word_end < len(_line_text) and (
-        _line_text[_word_end].isalnum() or _line_text[_word_end] == "_"
-    ):
-        _word_end += 1
-    _after = _line_text[_word_end:].lstrip()
-    _is_call = _after.startswith("(")
-    if not _is_call and not module_symbols:
-        try:
-            local_vars = _cached_scope_vars(ls, uri, content, pos.line) or []
-            for lv in local_vars:
-                if lv.name.casefold() == word.casefold():
-                    decl_line = lv.line - 1  # 0-based
-                    decl_char = lv.character
-                    name_end = decl_char + len(lv.name)
-                    r = Range(
-                        start=Position(line=decl_line, character=decl_char),
-                        end=Position(line=decl_line, character=name_end),
-                    )
-                    return [
-                        LocationLink(
-                            target_uri=uri,
-                            target_range=r,
-                            target_selection_range=r,
-                            origin_selection_range=origin_range,
-                        )
-                    ]
-        except Exception:
-            pass
-
-    # 2. Workspace symbol index (procedures, functions, exported variables)
-    if module_symbols:
-        symbols = module_symbols
-    else:
-        open_symbols = _open_document_method_symbols(ls, uri, content) if content else []
-        symbols = [
-            symbol for symbol in open_symbols if symbol["name"].casefold() == word.casefold()
-        ]
-        indexed_symbols = [
-            symbol
-            for symbol in index.find_symbol(word, limit=20)
-            if not symbols or str(symbol["file_path"]) != path
-        ]
-        symbols.extend(indexed_symbols)
-        if receiver is not None:
-            symbols = _filter_symbols_for_receiver(symbols, receiver)
-    if not symbols:
-        return None
-
-    # Build the origin selection range (the word the user clicked on)
-    origin_range = _word_range_at_position(content, pos.line, pos.character)
-
+    origin_range, symbols = resolved
     links: list[LocationLink] = []
     for sym in symbols:
         sym_path = sym["file_path"]
@@ -1806,6 +1709,111 @@ def on_definition(ls: BslLanguageServer, params: DefinitionParams) -> list[Locat
             )
         )
     return links
+
+
+def _definition_targets(
+    ls: BslLanguageServer, params: DefinitionParams | CallHierarchyPrepareParams
+) -> tuple[Range, list[dict[str, Any]]] | None:
+    """Share the exact same document and index resolution between F12 and hierarchy."""
+    uri = params.text_document.uri
+    pos = params.position
+
+    content = ls._doc_get(uri, "")
+    # Avoid allocating every line in multi-megabyte modules for a single lookup.
+    lines = content.split("\n", pos.line + 1)
+    word = _word_at_position(content, pos.line, pos.character, lines=lines)
+    if not word:
+        return None
+
+    path = _uri_to_path(uri)
+    try:
+        index = ls.symbol_index_for_path(path)
+    except ValueError:
+        logger.debug("LSP: skipping definition outside workspace: %s", uri)
+        return None
+
+    origin_range = _word_range_at_position(content, pos.line, pos.character, lines=lines)
+    receiver = None
+    module_symbols = None
+    document_context = _get_lsp_document_context(
+        ls,
+        uri,
+        content,
+        allow_sync_build=_allow_sync_local_scope_parse(content),
+        source_path=path,
+    )
+    if document_context is not None:
+        call_fact = _call_fact_at_position(
+            _lsp_semantic_facts(ls, path, document_context),
+            pos.line,
+            pos.character,
+            word,
+            include_receiver=True,
+        )
+        if call_fact is not None:
+            on_method = call_fact.callee_name.casefold() == word.casefold() and (
+                call_fact.span.start_line == pos.line
+                and call_fact.span.start_character <= pos.character < call_fact.span.end_character
+            )
+            module_symbols = _direct_module_call_symbols(ls, index, uri, content, call_fact)
+            if on_method:
+                receiver = call_fact.receiver
+                if not module_symbols and receiver.state != "resolved":
+                    return None
+
+    # 1. Check local scope first (parameters, Перем, loop vars, assignments).
+    #    Local variables shadow same-named globals — resolve them without index.
+    #    EXCEPTION: if the cursor is on a function call (word followed by '('),
+    #    skip local variable lookup so `Foo = Foo()` navigates to the function.
+    line_text = lines[pos.line]
+    _is_call = line_text[origin_range.end.character :].lstrip().startswith("(")
+    prefix = line_text[: origin_range.start.character]
+    if document_context is None and prefix.rstrip().endswith("."):
+        if not _is_call:
+            return None
+        targets = index.resolve_indexed_call(
+            path, pos.line + 1, origin_range.start.character, word, prefix
+        )
+        return (origin_range, targets) if targets else None
+    if not _is_call and not module_symbols:
+        try:
+            local_vars = _cached_scope_vars(ls, uri, content, pos.line) or []
+            for lv in local_vars:
+                if lv.name.casefold() == word.casefold():
+                    return origin_range, [
+                        {
+                            "kind": "variable",
+                            "name": lv.name,
+                            "file_path": path,
+                            "line": lv.line,
+                            "character": lv.character,
+                        }
+                    ]
+        except Exception:
+            pass
+
+    # 2. Workspace symbol index (procedures, functions, exported variables)
+    if module_symbols:
+        symbols = module_symbols
+    elif receiver is not None:
+        symbols = _filter_symbols_for_receiver(index.find_symbol(word, limit=-1), receiver)
+    else:
+        symbols = [
+            symbol
+            for symbol in _open_document_method_symbols(ls, uri, content)
+            if symbol["name"].casefold() == word.casefold()
+        ]
+        if _is_call and not symbols:
+            symbols = CallResolver(index).resolve(path, word, None)
+        elif not _is_call:
+            indexed = index.find_symbol(word, limit=20)
+            if symbols:
+                indexed = [s for s in indexed if s["file_path"] != path]
+            symbols.extend(indexed)
+    if not symbols:
+        return None
+
+    return origin_range, symbols
 
 
 # ---------------------------------------------------------------------------
@@ -1891,28 +1899,25 @@ def _call_fact_at_position(
     return None
 
 
-def _common_module_call_symbols(
+def _direct_module_call_symbols(
     ls: BslLanguageServer, index: SymbolIndex, uri: str, content: str, call: Any
 ) -> list[dict[str, Any]]:
-    """Resolve unshadowed CommonModule.Method calls without guessing object members."""
+    """Resolve direct calls to common modules and metadata managers."""
     receiver = call.receiver
     name = receiver.expression
-    if not name.isidentifier():
+    if name.isidentifier():
+        if receiver.state != "unknown" and not (
+            receiver.state == "resolved"
+            and tuple(candidate.casefold() for candidate in receiver.candidate_types)
+            == (name.casefold(),)
+        ):
+            return []
+    elif name.count(".") != 1:
         return []
-    if receiver.state != "unknown" and not (
-        receiver.state == "resolved"
-        and tuple(candidate.casefold() for candidate in receiver.candidate_types)
-        == (name.casefold(),)
+    symbols = CallResolver(index).resolve(_uri_to_path(uri), call.callee_name, name)
+    if symbols and _common_module_shadowed(
+        ls, uri, content, receiver.span.start_line, name.partition(".")[0].strip()
     ):
-        return []
-    symbols = [
-        symbol
-        for symbol in _common_module_exports(
-            index, _uri_to_path(uri), name, call.callee_name, common_only=True
-        )
-        if symbol["name"].casefold() == call.callee_name.casefold()
-    ]
-    if symbols and _common_module_shadowed(ls, uri, content, receiver.span.start_line, name):
         return []
     return symbols
 
@@ -2124,7 +2129,7 @@ def on_hover(ls: BslLanguageServer, params: HoverParams) -> Hover | None:
             word,
         )
         if receiver_call is not None:
-            module_symbols = _common_module_call_symbols(ls, index, uri, content, receiver_call)
+            module_symbols = _direct_module_call_symbols(ls, index, uri, content, receiver_call)
             if module_symbols:
                 return _workspace_symbol_hover(index, module_symbols)
             if receiver_call.receiver.state == "ambiguous":
@@ -2693,7 +2698,9 @@ def _sym_to_call_hierarchy_item(sym: dict, ls: BslLanguageServer) -> CallHierarc
         kind=_KIND_MAP.get(sym["kind"], SymbolKind.Function),
         uri=_path_to_uri(sym["file_path"]),
         range=r,
-        selection_range=r,
+        selection_range=Range(
+            start=r.start, end=Position(line=line, character=sym["character"] + len(sym["name"]))
+        ),
         detail=sym.get("signature") or "",
     )
 
@@ -2704,39 +2711,19 @@ def _call_char_from_row(call_row: dict[str, Any]) -> int:
     return char if char >= 0 else 0
 
 
-def _cached_symbol_lookup(
-    index: SymbolIndex,
-    cache: dict[tuple[str, int], list[dict[str, Any]]],
-    name: str | None,
-    limit: int = 1,
-) -> list[dict[str, Any]]:
-    """Resolve a symbol once per request for repeated call-hierarchy rows."""
-    if not name:
-        return []
-    key = (name.casefold(), limit)
-    if key not in cache:
-        cache[key] = index.find_symbol(name, limit=limit)
-    return cache[key]
-
-
 @server.feature(TEXT_DOCUMENT_PREPARE_CALL_HIERARCHY)
 def on_prepare_call_hierarchy(
     ls: BslLanguageServer, params: CallHierarchyPrepareParams
 ) -> list[CallHierarchyItem] | None:
     """Prepare call hierarchy for the symbol under the cursor."""
-    uri = params.text_document.uri
-    pos = params.position
-    content = ls._doc_get(uri, "")
-    index = ls.symbol_index_for_path(_uri_to_path(uri))
-    word = _word_at_position(content, pos.line, pos.character)
-    if not word:
+    resolved = _definition_targets(ls, params)
+    if not resolved:
         return None
-
-    symbols = index.find_symbol(word, limit=5)
-    if not symbols:
-        return None
-
-    return [_sym_to_call_hierarchy_item(sym, ls) for sym in symbols]
+    return [
+        _sym_to_call_hierarchy_item(sym, ls)
+        for sym in resolved[1]
+        if sym["kind"] in ("procedure", "function")
+    ] or None
 
 
 @server.feature(CALL_HIERARCHY_INCOMING_CALLS)
@@ -2745,18 +2732,10 @@ def on_call_hierarchy_incoming(
 ) -> list[CallHierarchyIncomingCall] | None:
     """Return all callers of the given symbol (incoming calls)."""
     item_name = params.item.name
-    item_uri = getattr(params.item, "uri", None)
-    index = (
-        ls.symbol_index_for_path(_uri_to_path(item_uri))
-        if isinstance(item_uri, str)
-        else ls.symbol_index
-    )
-    callers = index.find_callers(item_name, limit=200)
-    if not callers:
-        return None
-
-    result: list[CallHierarchyIncomingCall] = []
-    caller_cache: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    target = _uri_to_path(params.item.uri)
+    index = ls.symbol_index_for_path(target)
+    callers = index.find_callers(item_name, limit=None, target_file=target)
+    groups: dict[tuple[str, str | None], CallHierarchyIncomingCall] = {}
     for c in callers:
         caller_line = max(0, c["caller_line"] - 1)
         caller_char = _call_char_from_row(c)
@@ -2764,10 +2743,24 @@ def on_call_hierarchy_incoming(
             start=Position(line=caller_line, character=caller_char),
             end=Position(line=caller_line, character=caller_char + len(item_name)),
         )
-        # Build a minimal CallHierarchyItem for the caller function
-        caller_syms = _cached_symbol_lookup(index, caller_cache, c.get("caller_name"), limit=1)
-        if caller_syms:
-            from_item = _sym_to_call_hierarchy_item(caller_syms[0], ls)
+        key = (c["caller_file"], c["caller_name"])
+        if key in groups:
+            groups[key].from_ranges.append(call_range)
+            continue
+        if c["definition_line"] is not None:
+            from_item = _sym_to_call_hierarchy_item(
+                {
+                    "name": c["caller_name"],
+                    "file_path": c["caller_file"],
+                    "kind": c["definition_kind"],
+                    "line": c["definition_line"],
+                    "character": c["definition_character"],
+                    "end_line": c["definition_end_line"],
+                    "end_character": c["definition_end_character"],
+                    "signature": c["caller_signature"],
+                },
+                ls,
+            )
         else:
             # Caller not in symbol index — build a stub item
             from_item = CallHierarchyItem(
@@ -2777,13 +2770,8 @@ def on_call_hierarchy_incoming(
                 range=call_range,
                 selection_range=call_range,
             )
-        result.append(
-            CallHierarchyIncomingCall(
-                from_=from_item,
-                from_ranges=[call_range],
-            )
-        )
-    return result
+        groups[key] = CallHierarchyIncomingCall(from_=from_item, from_ranges=[call_range])
+    return list(groups.values()) or None
 
 
 @server.feature(CALL_HIERARCHY_OUTGOING_CALLS)
@@ -2800,8 +2788,7 @@ def on_call_hierarchy_outgoing(
     if not callees:
         return None
 
-    result: list[CallHierarchyOutgoingCall] = []
-    callee_cache: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    groups: dict[tuple[str, int], CallHierarchyOutgoingCall] = {}
     for c in callees:
         call_line = max(0, c["caller_line"] - 1)
         call_char = _call_char_from_row(c)
@@ -2809,31 +2796,17 @@ def on_call_hierarchy_outgoing(
             start=Position(line=call_line, character=call_char),
             end=Position(line=call_line, character=call_char + len(c["callee_name"])),
         )
-        # Resolve callee definition
-        callee_syms = _cached_symbol_lookup(index, callee_cache, c["callee_name"], limit=1)
-        if callee_syms:
-            to_item = _sym_to_call_hierarchy_item(callee_syms[0], ls)
+        definition = c["definition"]
+        if definition is None:
+            continue
+        key = (definition["file_path"], definition["line"])
+        if key in groups:
+            groups[key].from_ranges.append(call_range)
         else:
-            callee_file = c.get("callee_file") or caller_file
-            callee_def_line = max(0, (c.get("callee_line") or 1) - 1)
-            callee_range = Range(
-                start=Position(line=callee_def_line, character=0),
-                end=Position(line=callee_def_line, character=len(c["callee_name"])),
+            groups[key] = CallHierarchyOutgoingCall(
+                to=_sym_to_call_hierarchy_item(definition, ls), from_ranges=[call_range]
             )
-            to_item = CallHierarchyItem(
-                name=c["callee_name"],
-                kind=SymbolKind.Function,
-                uri=_path_to_uri(callee_file),
-                range=callee_range,
-                selection_range=callee_range,
-            )
-        result.append(
-            CallHierarchyOutgoingCall(
-                to=to_item,
-                from_ranges=[call_range],
-            )
-        )
-    return result
+    return list(groups.values()) or None
 
 
 # ---------------------------------------------------------------------------
@@ -2998,11 +2971,10 @@ def _common_module_exports(
     name: str,
     prefix: str,
     *,
-    common_only: bool = False,
     metadata: SymbolIndex | _CompletionMetadata | None = None,
 ) -> list[dict[str, Any]]:
     """Keep qualified module exports within the active configuration or its bases."""
-    symbols = index.get_module_exports(name, member_prefix=prefix, common_only=common_only)
+    symbols = index.get_module_exports(name, member_prefix=prefix)
     if not symbols:
         return []
     sources = (

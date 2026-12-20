@@ -28,17 +28,22 @@ from onec_hbk_bsl.indexer.db_path import (
     index_storage_lock,
     resolve_index_db_path,
 )
+from onec_hbk_bsl.indexer.metadata_registry import (
+    FOLDER_TO_KIND,
+    KIND_TO_COLLECTION,
+    collection_for_alias,
+)
 
 if TYPE_CHECKING:
     from onec_hbk_bsl.cli.config import ResolvedConfig
 
-# Increment when workspace discovery semantics change. Existing databases keep
+# Increment when discovery or indexed semantic facts change. Existing databases keep
 # their previous value so the next run performs one full scope reconciliation.
-INDEX_POLICY_VERSION = 2
+INDEX_POLICY_VERSION = 3
 
 # SQLite layout version, independent of the workspace discovery policy.
 FILE_ID_SCHEMA_VERSION = 1
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 CODE_TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS files (
@@ -72,6 +77,7 @@ CREATE TABLE IF NOT EXISTS calls (
     callee_name          TEXT NOT NULL,
     callee_name_lower    TEXT NOT NULL DEFAULT '',  -- casefold(callee_name)
     callee_args_count    INTEGER DEFAULT 0,
+    receiver_shadowed    INTEGER NOT NULL DEFAULT 0,
     receiver_expression  TEXT                -- raw qualifier text (`Модуль` in `Модуль.Функция(...)`),
                                               -- NULL for bare/unqualified calls
 );
@@ -245,6 +251,79 @@ CORRUPT_DB_ERROR_FRAGMENTS = (
 )
 
 
+_MANAGER_FOLDERS = {
+    KIND_TO_COLLECTION[kind]: folder.casefold()
+    for folder, kind in FOLDER_TO_KIND.items()
+    if kind in KIND_TO_COLLECTION
+}
+
+
+def _receiver_suffix(receiver: str) -> str | None:
+    """Map a direct module or manager expression to a Designer module path."""
+    parts = [part.strip().casefold() for part in receiver.split(".")]
+    if len(parts) == 1 and parts[0].isidentifier():
+        return f"/commonmodules/{parts[0]}/ext/module.bsl"
+    if len(parts) == 2 and parts[1].isidentifier():
+        folder = _MANAGER_FOLDERS.get(collection_for_alias(parts[0]) or "")
+        if folder:
+            return f"/{folder}/{parts[1]}/ext/managermodule.bsl"
+    return None
+
+
+class CallResolver:
+    """Resolve calls against one request's symbols, respecting module ownership."""
+
+    def __init__(self, index: SymbolIndex) -> None:
+        self.index = index
+        self._definitions: dict[str, list[dict[str, Any]]] = {}
+        self._roots = {Path(r["config_root"]): r["is_extension"] for r in index.metadata_roots()}
+        self._visible: dict[str, set[Path]] = {}
+
+    def _visible_roots(self, caller: str) -> set[Path]:
+        if caller not in self._visible:
+            parents = Path(caller).parents
+            owner = next((p for p in parents if p in self._roots), None)
+            if owner is None:
+                owner = next((p for p in parents if (p / "Configuration.xml").is_file()), None)
+            roots = {owner} if owner else set()
+            if owner and self._roots.get(owner):
+                roots.update(Path(p) for p in self.index.metadata_base_roots(str(owner)))
+            self._visible[caller] = roots
+        return self._visible[caller]
+
+    def resolve(self, caller: str | None, name: str, receiver: str | None) -> list[dict[str, Any]]:
+        """Filter before any UI limit. A missing qualified export is unresolved."""
+        suffix = _receiver_suffix(receiver) if receiver else ""
+        if suffix is None:
+            return []
+        key = name.casefold()
+        if key not in self._definitions:
+            self._definitions[key] = [
+                s for s in self.index.find_symbol(name, limit=-1) if s["kind"] != "variable"
+            ]
+        definitions = self._definitions[key]
+        if not suffix:
+            local = [s for s in definitions if s["file_path"] == caller]
+            if local:
+                return local
+        matches = []
+        for symbol in definitions:
+            path = symbol["file_path"]
+            if not symbol["is_export"]:
+                continue
+            if suffix and not path.replace("\\", "/").casefold().endswith(suffix):
+                continue
+            roots = self._visible_roots(caller) if caller else set()
+            if (
+                roots
+                and next((p for p in Path(path).parents if p in self._roots or p in roots), None)
+                not in roots
+            ):
+                continue
+            matches.append(symbol)
+        return sorted(matches, key=lambda s: (s["file_path"], s["line"]))
+
+
 class SymbolIndex:
     """
     Persistent SQLite-backed index of BSL symbols and call-graph edges.
@@ -396,6 +475,10 @@ class SymbolIndex:
             conn.execute("ALTER TABLE calls ADD COLUMN caller_character INTEGER NOT NULL DEFAULT 0")
         if "callee_name_lower" not in existing_calls:
             conn.execute("ALTER TABLE calls ADD COLUMN callee_name_lower TEXT NOT NULL DEFAULT ''")
+        if "receiver_shadowed" not in existing_calls:
+            conn.execute(
+                "ALTER TABLE calls ADD COLUMN receiver_shadowed INTEGER NOT NULL DEFAULT 0"
+            )
         if "receiver_expression" not in existing_calls:
             conn.execute("ALTER TABLE calls ADD COLUMN receiver_expression TEXT")
 
@@ -802,7 +885,7 @@ class SymbolIndex:
         )
         call_columns = (
             "caller_line, caller_character, caller_name, callee_name, callee_name_lower, "
-            "callee_args_count, receiver_expression"
+            "callee_args_count, receiver_expression, receiver_shadowed"
         )
         symbol_rows = []
         for s in symbols:
@@ -834,6 +917,7 @@ class SymbolIndex:
                     name.casefold(),
                     c.get("callee_args_count", 0),
                     c.get("receiver_expression"),
+                    int(bool(c.get("receiver_shadowed"))),
                 )
             )
 
@@ -871,7 +955,7 @@ class SymbolIndex:
             ((*row, file_id, now) for row in symbol_rows),
         )
         conn.executemany(
-            f"INSERT INTO calls ({call_columns}, file_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",  # noqa: S608
+            f"INSERT INTO calls ({call_columns}, file_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",  # noqa: S608
             ((*row, file_id) for row in call_rows),
         )
         return True
@@ -976,14 +1060,13 @@ class SymbolIndex:
                 FROM symbols_with_paths s
                 JOIN symbols_fts ON s.id = symbols_fts.rowid
                 WHERE symbols_fts MATCH :fts_query
-                  AND (:file_filter IS NULL OR s.file_path LIKE :file_like)
+                  AND (:file_filter IS NULL OR instr(LOWER(s.file_path), LOWER(:file_filter)) > 0)
                 ORDER BY rank
                 LIMIT :limit
             """
             params: dict = {
                 "fts_query": fts_query,
                 "file_filter": file_filter,
-                "file_like": f"%{file_filter}%" if file_filter else None,
                 "limit": limit,
             }
             return self._read_list(lambda conn: conn.execute(sql, params).fetchall())
@@ -993,14 +1076,13 @@ class SymbolIndex:
                 SELECT s.*
                 FROM symbols_with_paths s
                 WHERE s.name_lower = :name_lower
-                  AND (:file_filter IS NULL OR s.file_path LIKE :file_like)
+                  AND (:file_filter IS NULL OR instr(LOWER(s.file_path), LOWER(:file_filter)) > 0)
                 ORDER BY s.id
                 LIMIT :limit
             """
             params = {
                 "name_lower": name.casefold(),
                 "file_filter": file_filter,
-                "file_like": f"%{file_filter}%" if file_filter else None,
                 "limit": limit,
             }
             return self._read_list(lambda conn: conn.execute(sql, params).fetchall())
@@ -1019,11 +1101,17 @@ class SymbolIndex:
         ambiguity responses get deterministic ordering and an explicit
         truncation contract.
         """
+        receiver, _, method = name.rpartition(".")
+        if receiver:
+            rows = CallResolver(self).resolve(None, method, receiver)
+            if file_filter:
+                rows = [s for s in rows if file_filter.casefold() in s["file_path"].casefold()]
+            return rows[:limit], len(rows)
         sql = """
             SELECT s.*, COUNT(*) OVER () AS candidate_count
             FROM symbols_with_paths s
             WHERE s.name_lower = :name_lower
-              AND (:file_filter IS NULL OR s.file_path LIKE :file_like)
+              AND (:file_filter IS NULL OR instr(LOWER(s.file_path), LOWER(:file_filter)) > 0)
             ORDER BY
                 s.file_path COLLATE NOCASE,
                 s.file_path,
@@ -1036,7 +1124,6 @@ class SymbolIndex:
         params = {
             "name_lower": name.casefold(),
             "file_filter": file_filter,
-            "file_like": f"%{file_filter}%" if file_filter else None,
             "limit": limit,
         }
         rows = self._read_list(lambda conn: conn.execute(sql, params).fetchall())
@@ -1096,11 +1183,13 @@ class SymbolIndex:
         limit: int | None = 50,
         scope_file: str | None = None,
         receiver_name: str | None = None,
+        target_file: str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Find all call sites that call *callee_name*.
 
         Args:
+            target_file: Resolve call sites against this exact definition before limiting.
             callee_name: Bare name of the called procedure/function.
             limit:       Max rows to return (``None`` for unlimited).
             scope_file:  When given, restrict results to call sites in this
@@ -1129,10 +1218,12 @@ class SymbolIndex:
         sql = """
                 SELECT f.path AS caller_file, c.caller_line, c.caller_character, c.caller_name, c.callee_name,
                        c.receiver_expression,
-                       s.signature as caller_signature
+                       s.signature as caller_signature, s.line AS definition_line,
+                       s.character AS definition_character, s.kind AS definition_kind,
+                       s.end_line AS definition_end_line, s.end_character AS definition_end_character
                 FROM files f
                 CROSS JOIN calls c ON c.file_id = f.id
-                LEFT JOIN symbols s ON s.name_lower = c.callee_name_lower AND s.file_id = c.file_id
+                LEFT JOIN symbols s ON s.name_lower = LOWER(c.caller_name) AND s.file_id = c.file_id AND s.kind != 'variable'
                 WHERE c.callee_name_lower = :callee
                 """
         params: dict[str, Any] = {"callee": callee_name.casefold()}
@@ -1158,11 +1249,57 @@ class SymbolIndex:
                 OR LOWER(c.receiver_expression) LIKE '%.' || LOWER(:receiver)
             )"""
             params["receiver"] = receiver_name
+        if target_file is not None:
+            sql += " AND NOT c.receiver_shadowed"
         sql += " ORDER BY f.path, c.caller_line, c.id"
+        if target_file is not None:
+            resolver = CallResolver(self)
+
+            def matching_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+                matches = []
+                sites: dict[tuple[str, str | None], bool] = {}
+                for row in conn.execute(sql, params):
+                    if limit is not None and len(matches) >= limit:
+                        break
+                    key = (row["caller_file"], row["receiver_expression"])
+                    if key not in sites:
+                        targets = resolver.resolve(key[0], callee_name, key[1])
+                        sites[key] = any(s["file_path"] == target_file for s in targets)
+                    if sites[key]:
+                        matches.append(row)
+                return matches
+
+            return self._read_list(matching_rows)
         if limit is not None:
             sql += " LIMIT :limit"
             params["limit"] = limit
         return self._read_list(lambda conn: conn.execute(sql, params).fetchall())
+
+    def resolve_indexed_call(
+        self, caller_file: str, line: int, character: int, name: str, prefix: str
+    ) -> list[dict[str, Any]]:
+        """Bind an indexed call only if the editor still shows its exact receiver."""
+        site = self._read_optional_row(
+            lambda conn: conn.execute(
+                """
+                SELECT receiver_expression FROM calls
+                WHERE file_id = (SELECT id FROM files WHERE path = ?)
+                  AND caller_line = ? AND caller_character = ? AND callee_name_lower = ?
+                  AND NOT receiver_shadowed AND receiver_expression IS NOT NULL
+                """,
+                (caller_file, line, character, name.casefold()),
+            ).fetchone()
+        )
+        if site is None:
+            return []
+        receiver = site["receiver_expression"]
+        before, dot, _ = prefix.rstrip().rpartition(".")
+        if not dot or not before.rstrip().casefold().endswith(receiver.casefold()):
+            return []
+        lead = before.rstrip()[: -len(receiver)]
+        if (lead and (lead[-1].isalnum() or lead[-1] == "_")) or lead.rstrip().endswith("."):
+            return []
+        return CallResolver(self).resolve(caller_file, name, receiver)
 
     def find_callees(
         self,
@@ -1179,52 +1316,39 @@ class SymbolIndex:
 
         Returns dicts with: caller_file, caller_line, callee_name + resolved definition.
         """
+        sql = """
+            SELECT callee_name, caller_line, caller_character, callee_args_count,
+                   receiver_expression, receiver_shadowed
+            FROM calls WHERE file_id = (SELECT id FROM files WHERE path = ?)
+        """
+        args: list[Any] = [caller_file]
         if caller_name is not None:
-            return self._read_list(
-                lambda conn: conn.execute(
-                    """
-                    SELECT c.callee_name, c.caller_line, c.caller_character, c.callee_args_count,
-                           f.path AS callee_file, s.line as callee_line, s.signature as callee_sig
-                    FROM calls c
-                    LEFT JOIN symbols s ON s.name_lower = c.callee_name_lower
-                    LEFT JOIN files f ON f.id = s.file_id
-                    WHERE c.file_id = (SELECT id FROM files WHERE path = ?)
-                      AND c.caller_name = ?
-                    ORDER BY c.caller_line
-                    """,
-                    (caller_file, caller_name),
-                ).fetchall()
-            )
+            sql += " AND caller_name = ?"
+            args.append(caller_name)
         elif caller_line is not None:
-            return self._read_list(
-                lambda conn: conn.execute(
-                    """
-                    SELECT c.callee_name, c.caller_line, c.caller_character, c.callee_args_count,
-                           f.path AS callee_file, s.line as callee_line, s.signature as callee_sig
-                    FROM calls c
-                    LEFT JOIN symbols s ON s.name_lower = c.callee_name_lower
-                    LEFT JOIN files f ON f.id = s.file_id
-                    WHERE c.file_id = (SELECT id FROM files WHERE path = ?)
-                      AND c.caller_line BETWEEN ? AND ?
-                    ORDER BY c.caller_line
-                    """,
-                    (caller_file, caller_line - 15, caller_line + 15),
-                ).fetchall()
+            sql += " AND caller_line BETWEEN ? AND ?"
+            args.extend((caller_line - 15, caller_line + 15))
+        sql += " ORDER BY caller_line, caller_character, id"
+        rows = self._read_list(lambda conn: conn.execute(sql, args).fetchall())
+        resolver = CallResolver(self)
+        result = []
+        for row in rows:
+            targets = (
+                []
+                if row["receiver_shadowed"]
+                else resolver.resolve(caller_file, row["callee_name"], row["receiver_expression"])
             )
-        return self._read_list(
-            lambda conn: conn.execute(
-                """
-                SELECT c.callee_name, c.caller_line, c.caller_character, c.callee_args_count,
-                       f.path AS callee_file, s.line as callee_line, s.signature as callee_sig
-                FROM calls c
-                LEFT JOIN symbols s ON s.name_lower = c.callee_name_lower
-                LEFT JOIN files f ON f.id = s.file_id
-                WHERE c.file_id = (SELECT id FROM files WHERE path = ?)
-                ORDER BY c.caller_line
-                """,
-                (caller_file,),
-            ).fetchall()
-        )
+            for target in targets or [None]:
+                result.append(
+                    {
+                        **row,
+                        "callee_file": target["file_path"] if target else None,
+                        "callee_line": target["line"] if target else None,
+                        "callee_sig": target["signature"] if target else None,
+                        "definition": target,
+                    }
+                )
+        return result
 
     def get_file_symbols(self, file_path: str) -> list[dict[str, Any]]:
         """Return all symbols defined in a file, ordered by line."""

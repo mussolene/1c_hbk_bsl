@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from onec_hbk_bsl.analysis.lsp_positions import utf8_byte_offset_to_lsp_character
+from onec_hbk_bsl.analysis.lsp_positions import root_source_lines, utf8_byte_offset_to_lsp_character
 
 if TYPE_CHECKING:
     from onec_hbk_bsl.indexer.symbol_index import SymbolIndex
@@ -74,6 +74,7 @@ class Call:
     receiver_character: int = 0
     receiver_end_line: int = 0
     receiver_end_character: int = 0
+    receiver_shadowed: bool = False
     receiver_node: Any | None = field(default=None, repr=False, compare=False)
 
 
@@ -110,15 +111,8 @@ def extract_calls(tree: Any, file_path: str) -> list[Call]:
 # ---------------------------------------------------------------------------
 
 
-def _root_source_lines(root: Any) -> list[str]:
-    full = getattr(root, "text", None) or b""
-    if isinstance(full, bytes):
-        return full.decode("utf-8", errors="replace").splitlines()
-    return str(full).splitlines()
-
-
 def _extract_from_ts(root: Any, file_path: str) -> list[Call]:
-    lines = _root_source_lines(root)
+    lines = root_source_lines(root)
     calls: list[Call] = []
     _visit_for_calls(root, calls, file_path, container=None, lines=lines)
     return calls
@@ -296,21 +290,6 @@ def _extract_from_source(content: str, file_path: str) -> list[Call]:
     return calls
 
 
-def _definition_receiver_name(file_path: str) -> str | None:
-    """Best-effort module/object name for *file_path* (e.g. ``ЗарплатаКадрыПовтИсп``
-    for a common module, ``Организации`` for a catalog manager module), for
-    matching against a qualified call site's raw ``receiver_expression``.
-
-    Deferred import: ``config_helpers`` pulls in ``document_snapshot``, which
-    imports ``Call`` from this module — a module-level import here would cycle.
-    """
-    from onec_hbk_bsl.analysis.diagnostic.helpers.config_helpers import (  # noqa: PLC0415
-        current_module_xml_context,
-    )
-
-    return current_module_xml_context(file_path).get("object_name")
-
-
 # ---------------------------------------------------------------------------
 # Call graph builder
 # ---------------------------------------------------------------------------
@@ -321,6 +300,10 @@ def build_call_graph(
     symbol_name: str,
     depth: int = 5,
     file_filter: str | None = None,
+    *,
+    caller_offset: int = 0,
+    caller_limit: int = 20,
+    include_callees: bool = True,
 ) -> dict:
     """
     Build a JSON-serializable call graph rooted at *symbol_name*.
@@ -336,11 +319,8 @@ def build_call_graph(
       - ``candidate_count`` / ``candidates_truncated``: total ambiguity
         cardinality and whether the stable 20-item candidate page is partial.
 
-    For an exported symbol resolved via *file_filter* out of several
-    same-named definitions, ``callers`` attributes qualified call sites
-    (``Модуль.Функция(...)``) to this definition only when the qualifier
-    names its own module/object; bare/unqualified call sites are still
-    returned unfiltered because their target remains unresolved.
+    Each recursive step keeps the defining file. Qualified calls must
+    resolve to that file, even when the method name is unique.
 
     Args:
         index:       SymbolIndex instance to query.
@@ -350,29 +330,36 @@ def build_call_graph(
                      a specific owner file (same convention as
                      ``SymbolIndex.find_symbol``'s ``file_filter``).
     """
-    visited_callers: set[str] = set()
+    next_offset = None
+    visited_callers: set[tuple[str | None, str]] = set()
 
     def _callers_tree(
-        name: str,
-        d: int,
-        scope_file: str | None,
-        receiver_name: str | None = None,
+        name: str, d: int, target_file: str | None, *, private: bool = False
     ) -> list[dict]:
-        if d <= 0 or name in visited_callers:
+        nonlocal next_offset
+        key = (target_file, name.casefold())
+        if d <= 0 or key in visited_callers:
             return []
-        visited_callers.add(name)
+        visited_callers.add(key)
         rows = index.find_callers(
-            name, limit=20, scope_file=scope_file, receiver_name=receiver_name
+            name,
+            limit=caller_offset + caller_limit + 1 if d == depth else 20,
+            scope_file=target_file if private else None,
+            target_file=target_file,
         )
+        if d == depth:
+            if len(rows) > caller_offset + caller_limit:
+                next_offset = caller_offset + caller_limit
+            rows = rows[caller_offset : caller_offset + caller_limit]
         result = []
         for row in rows:
-            caller = row.get("caller_name") or row.get("caller_file", "")
+            caller = row.get("caller_name")
             result.append(
                 {
-                    "caller_name": row.get("caller_name"),
+                    "caller_name": caller,
                     "caller_file": row.get("caller_file"),
                     "caller_line": row.get("caller_line"),
-                    "callers": _callers_tree(caller, d - 1, None) if row.get("caller_name") else [],
+                    "callers": _callers_tree(caller, d - 1, row["caller_file"]) if caller else [],
                 }
             )
         return result
@@ -404,42 +391,13 @@ def build_call_graph(
         }
 
     definition = definitions[0] if definitions else None
+    method = symbol_name.rsplit(".", 1)[-1]
 
-    # A non-exported symbol can only be called (unqualified) from within its
-    # own module, so scope callers to the defining file to avoid attributing
-    # an unrelated same-named local procedure's callers to this definition.
-    #
-    # An exported symbol has no such file scope. If *file_filter* was needed
-    # to resolve `definition` to one specific candidate, the bare name is
-    # ambiguous workspace-wide (candidate_count above already reflects the
-    # *filtered* count — always 1 here — so ambiguity must be re-checked
-    # without file_filter). In that case, qualified callers
-    # (`Модуль.Функция(...)`) do carry the owning module/object name — match
-    # that against this definition's own module/object name to avoid
-    # attributing a qualified call to a *different* same-named definition.
-    # Bare/unqualified callers stay unscoped because their target remains
-    # unresolved.
-    scope_file = None
-    receiver_name = None
-    if definition is not None:
-        if not definition.get("is_export"):
-            scope_file = definition["file_path"]
-        elif file_filter is not None:
-            _, total_candidate_count = index.find_symbol_candidates(symbol_name, limit=1)
-            if total_candidate_count > 1:
-                receiver_name = _definition_receiver_name(definition["file_path"])
-
-    callees_raw: list[dict] = []
-    if definition:
-        callees_raw = index.find_callees(
-            definition["file_path"],
-            caller_line=None,
-        )
-        # Filter to calls from within this function's line range
-        if definition:
-            start = definition.get("line", 0)
-            end = definition.get("end_line", 9999999)
-            callees_raw = [c for c in callees_raw if start <= c.get("caller_line", 0) <= end]
+    callees_raw = (
+        index.find_callees(definition["file_path"], caller_name=definition.get("name", method))
+        if definition and include_callees
+        else []
+    )
 
     return {
         "name": symbol_name,
@@ -448,7 +406,15 @@ def build_call_graph(
             "line": definition["line"] if definition else None,
             "signature": definition["signature"] if definition else None,
         },
-        "callers": _callers_tree(symbol_name, depth, scope_file, receiver_name),
+        "callers": []
+        if not definition and "." in symbol_name
+        else _callers_tree(
+            method,
+            depth,
+            definition["file_path"] if definition else None,
+            private=bool(definition and not definition.get("is_export")),
+        ),
+        "next_offset": next_offset,
         "callees": [
             {
                 "callee_name": c.get("callee_name"),
