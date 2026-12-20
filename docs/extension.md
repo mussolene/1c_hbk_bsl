@@ -45,7 +45,7 @@ Windows x64.
 
 Узел **Обычная форма** открывает визуальный предпросмотр `Form.bin` при
 сохранённом размере. Если `oof` ещё не установлен, при первом открытии HBK
-предложит скачать проверенную сборку `oof 1.0.0-rc.6` для Windows x64,
+предложит скачать проверенную сборку `oof 1.0.0-rc.7` для Windows x64,
 Linux x64 или macOS 26 и новее (Intel и Apple Silicon). HBK хранит каждую
 версию отдельно. Если в кеше только старая версия, HBK предложит загрузить новую.
 Для своей сборки можно указать полный путь в пользовательской настройке
@@ -422,7 +422,7 @@ opening. The tree is available before the BSL server starts.
 
 The **Обычная форма** node opens a read-only preview of `Form.bin` at its
 saved size. If `oof` is missing, HBK offers to download a verified build on
-first use. The pinned release is `oof 1.0.0-rc.6` for Windows x64, Linux x64,
+first use. The pinned release is `oof 1.0.0-rc.7` for Windows x64, Linux x64,
 and macOS 26 or later (Intel and Apple Silicon). HBK caches each version
 separately and offers to download the new one if only an older version is cached.
 To use your own build, set the absolute path in

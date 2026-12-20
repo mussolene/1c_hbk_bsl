@@ -6,7 +6,7 @@ import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isExecutable } from "./binaryResolution";
 
-export const oofVersion = "1.0.0-rc.6";
+export const oofVersion = "1.0.0-rc.7";
 
 interface OofRelease {
   name: string;
@@ -16,10 +16,10 @@ interface OofRelease {
 
 // Digests from the versioned release's SHA256SUMS-oof-portable.
 const releases: Record<string, OofRelease> = {
-  "linux-x64": { name: "linux-x86_64", size: 5037734, sha256: "c71f3b10d354026917796f964f4aa501cdf0a6fa5f206b363eac9ec196b18c76" },
-  "darwin-arm64": { name: "macos-arm64", size: 4115651, sha256: "b4e842c0abc76f08539a8b4dc77bcacfb272bff9f5c95a75c88f75d4053c808d" },
-  "darwin-x64": { name: "macos-x86_64", size: 4243714, sha256: "23ef816b8d478beb587b52aa031c6dbf385f267918c39508549dbecb043eea1e" },
-  "win32-x64": { name: "windows-x86_64", size: 17352980, sha256: "778c27c7f5bd25e1f49abaddb2ddeac38e2152530144e6a35cbedaeae325a9e8" },
+  "linux-x64": { name: "linux-x86_64", size: 5037734, sha256: "6219f4a780026929e0c98afdb61735308fede6c80ef771728311921f498cb625" },
+  "darwin-arm64": { name: "macos-arm64", size: 4115653, sha256: "15d4d04144b408b1be677251065f0a05cfd08c2e4380635b146e9e9f7dcb975b" },
+  "darwin-x64": { name: "macos-x86_64", size: 4243713, sha256: "b45fb1531b09b6e89c5b841d599ecbe4762431f693a697fb07377d46bf9b0c84" },
+  "win32-x64": { name: "windows-x86_64", size: 17352992, sha256: "b1317da36d1090e75ba84430fce2cd7261b79478dd4c120202965e342790c9b0" },
 };
 
 interface ZipEntry {

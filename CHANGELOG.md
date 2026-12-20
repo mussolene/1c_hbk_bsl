@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.78] - 2026-12-20
+
+### Changed
+
+- Предпросмотр обычных форм и преобразование PrettyData используют
+  `oof 1.0.0-rc.7`. По сравнению с предыдущей поставкой HBK точнее
+  сохраняются подписи разделителей, параметры окна и редакторов колонок.
+- Если XML был получен старой версией, заново откройте исходную форму.
+  Перед заменой отредактированных файлов сравните их с новой выгрузкой.
+
 ## [0.8.77] - 2026-12-15
 
 ### Added
@@ -1009,7 +1019,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.77...HEAD
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.78...HEAD
+[0.8.78]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.77...v0.8.78
 [0.8.77]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.76...v0.8.77
 [0.8.76]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.74...v0.8.76
 [0.8.75]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.74...v0.8.75
