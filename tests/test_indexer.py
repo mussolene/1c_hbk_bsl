@@ -29,6 +29,7 @@ from onec_hbk_bsl.indexer.symbol_index import (
     INDEX_POLICY_VERSION,
     SCHEMA_VERSION,
     STATE_TABLES_SQL,
+    CallResolver,
     SymbolIndex,
 )
 
@@ -279,6 +280,27 @@ class TestFindCallers:
         assert caller["callee_name"] == "ВалидироватьСтроки"
         assert caller["caller_name"] == "ОбработатьЗаказ"
         assert caller["caller_character"] == 12
+
+    def test_argument_sites_limit_applies_to_the_resolved_method(self, symbol_index: SymbolIndex):
+        method = dict(SAMPLE_SYMBOLS[1], name="Обновить")
+        call = dict(SAMPLE_CALLS[0], callee_name="Обновить")
+        for number in range(1000):
+            symbol_index.upsert_file(f"/example/{number}.bsl", [method], [call])
+        target = "/example/999.bsl"
+        sites = CallResolver(symbol_index).argument_sites(target, "обновить")
+        assert [s["caller_file"] for s in sites] == [target]
+
+        module = "/example/CommonModules/Расчеты/Ext/Module.bsl"
+        symbol_index.upsert_file(module, [dict(method, is_export=True)], [])
+        qualified = dict(call, receiver_expression="Расчеты")
+        symbol_index.upsert_file(
+            "/example/Caller.bsl",
+            [],
+            [dict(call, receiver_expression="Другой")] * 80 + [qualified] * 12,
+        )
+        assert len(CallResolver(symbol_index).argument_sites(module, "Обновить")) == 12
+        symbol_index.upsert_file("/example/Extra.bsl", [], [qualified])
+        assert CallResolver(symbol_index).argument_sites(module, "Обновить") == []
 
     def test_find_callers_no_results(self, symbol_index: SymbolIndex) -> None:
         callers = symbol_index.find_callers("НесуществующаяФункция")

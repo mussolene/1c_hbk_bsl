@@ -3152,6 +3152,130 @@ class TestHandlerFunctions:
         assert "СправочникОбъект.Лица" in hover(4, 7)
         assert "Телефон" in labels(5)
 
+    def test_return_flow(self):
+        from onec_hbk_bsl.analysis.type_inference import BslTypeEngine, TypeLookup
+        from onec_hbk_bsl.parser.bsl_parser import BslParser
+
+        cases = [
+            (
+                "Если Ф Тогда Возврат Новый Запрос; КонецЕсли; Сообщить(Ф); // test\n Возврат Новый Запрос;",
+                "Запрос",
+            ),
+            ("Если Ф Тогда Возврат Новый Запрос; КонецЕсли; Возврат Новый Массив;", ""),
+            (
+                "Если Ф Тогда А = Новый Запрос; Иначе А = Новый Запрос; КонецЕсли; Возврат А;",
+                "Запрос",
+            ),
+            ("Если Ф Тогда А = Новый Запрос; КонецЕсли; Возврат А;", ""),
+            (
+                'Если Ф Тогда ВызватьИсключение "Ошибка"; КонецЕсли; Возврат Новый Запрос;',
+                "Запрос",
+            ),
+            ("Попытка Возврат Новый Запрос; Исключение ВызватьИсключение; КонецПопытки;", "Запрос"),
+            ("Попытка Возврат Новый Запрос; Исключение Возврат Новый Массив; КонецПопытки;", ""),
+            (
+                "Для Каждого С Из Ф Цикл Возврат Новый Запрос; КонецЦикла; Возврат Новый Запрос;",
+                "Запрос",
+            ),
+            ("Пока Ф Цикл Возврат Новый Запрос; КонецЦикла;", ""),
+            (
+                "А = Новый Запрос; Пока Ф Цикл А = Новый Массив; Прервать; КонецЦикла; Возврат А;",
+                "",
+            ),
+            ("Возврат ?(Ф, Новый Запрос, Новый Запрос);", "Запрос"),
+            ("Возврат ?(Ф, Новый Запрос, Новый Массив);", ""),
+        ]
+        for body, expected in cases:
+            tree = BslParser().parse_content("Функция Тест(Ф)\n" + body + "\nКонецФункции")
+            assert not tree.root_node.has_error, body
+            engine = BslTypeEngine(tree)
+            assert engine.function_return("Тест", TypeLookup())[0] == expected, body
+
+    def test_parameter_graph(self, tmp_path, monkeypatch):
+        from lsprotocol.types import CompletionParams, Position, TextDocumentIdentifier
+
+        from onec_hbk_bsl.indexer.metadata_parser import MetaMember, MetaObject
+        from onec_hbk_bsl.lsp.server import on_completion, on_hover
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        ls.symbol_index.upsert_metadata(
+            [
+                MetaObject(
+                    "Фирмы",
+                    "Catalog",
+                    members=[MetaMember("Контакт", "attribute", "Фирмы", "Catalog", "xs:string")],
+                )
+            ]
+        )
+        for module in ("Фабрика", "Иное"):
+            f = tmp_path / "CommonModules" / module / "Ext" / "Module.bsl"
+            f.parent.mkdir(parents=True)
+            f.write_text(
+                "Процедура Ввод(А, Знач Данные) Экспорт\n Данные.Контакт = 1;\n Далее(Данные);\nКонецПроцедуры\nПроцедура Далее(Объект)\n Объект.Контакт = 2;\nКонецПроцедуры",
+                encoding="utf-8",
+            )
+            ls.indexer.index_file(str(f))
+            if module == "Фабрика":
+                uri = f.as_uri()
+                ls._docs[uri] = f.read_text(encoding="utf-8")
+        doc = TextDocumentIdentifier(uri)
+
+        def hover(line):
+            result = on_hover(ls, CompletionParams(doc, Position(line, 2)))
+            return result.contents.value if result else ""
+
+        caller = tmp_path / "Caller.bsl"
+        start = "Процедура Вызов()\n Иное.Ввод(,Новый Запрос);\n Х = Справочники.Фирмы.СоздатьЭлемент();\n Фабрика.Ввод(,Х);\n"
+
+        def write(extra):
+            caller.write_text(start + extra + "\nКонецПроцедуры", encoding="utf-8")
+            ls.indexer.index_file(str(caller))
+
+        write("")
+        assert "СправочникОбъект.Фирмы" in hover(1)
+        assert "СправочникОбъект.Фирмы" in hover(5)
+        assert "Контакт" in {
+            x.label for x in on_completion(ls, CompletionParams(doc, Position(1, 8))).items
+        }
+        write(" Фабрика.Ввод(,Новый Запрос);")
+        assert "СправочникОбъект" not in hover(1)
+        write(" Фабрика.Ввод(,Неизвестно);")
+        assert "СправочникОбъект" not in hover(1)
+        write(" Фабрика.Ввод(,Справочники.Лица.СоздатьЭлемент());")
+        assert "СправочникОбъект.Фирмы" in hover(1) and "СправочникОбъект.Лица" in hover(1)
+        ls._docs[caller.as_uri()] = start.replace("Фабрика.Ввод", "Иное.Ввод") + "КонецПроцедуры"
+        assert "СправочникОбъект" not in hover(1)
+
+    def test_parameter_flow_at_call_site(self, tmp_path, monkeypatch):
+        from lsprotocol.types import HoverParams, Position, TextDocumentIdentifier
+
+        from onec_hbk_bsl.lsp.server import on_hover
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        path = tmp_path / "Module.bsl"
+        uri = path.as_uri()
+
+        def infer(body):
+            text = (
+                "Функция Вернуть(Данные)\n Возврат Данные;\nКонецФункции\n"
+                "Процедура Вызов(Ф)\n" + body + "\n Результат = Вернуть(Источник);\n"
+                " Результат.Контакт = 1;\nКонецПроцедуры"
+            )
+            path.write_text(text, encoding="utf-8")
+            ls.indexer.index_file(str(path))
+            ls._docs[uri] = text
+            result = on_hover(ls, HoverParams(TextDocumentIdentifier(uri), Position(6, 2)))
+            return result.contents.value if result else ""
+
+        assert "Тип:" not in infer(
+            "Если Ф Тогда Источник = Новый Запрос; Иначе Источник = Новый Массив; КонецЕсли;"
+        )
+        assert "Тип:" not in infer("Если Ф Тогда Источник = Новый Запрос; КонецЕсли;")
+        assert "Запрос" in infer("Если Ф Тогда Возврат; КонецЕсли; Источник = Новый Запрос;")
+        assert "Запрос" in infer("Источник = Новый Запрос;")
+        assert "Тип:" not in infer("Источник = Вернуть(Источник);")
+        assert "Тип:" not in infer("Источник = Новый Запрос;" + " Вернуть(Источник);" * 13)
+
     def test_return_branches_and_cycles_are_conservative(self):
         from onec_hbk_bsl.analysis.type_inference import BslTypeEngine, TypeLookup
         from onec_hbk_bsl.parser.bsl_parser import BslParser

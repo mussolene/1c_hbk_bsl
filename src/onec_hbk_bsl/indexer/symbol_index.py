@@ -323,6 +323,69 @@ class CallResolver:
             matches.append(symbol)
         return sorted(matches, key=lambda s: (s["file_path"], s["line"]))
 
+    def argument_sites(self, target: str, name: str) -> list[dict[str, Any]]:
+        """Only use a complete, unambiguous set of indexed callers within the request budget."""
+        key = name.casefold()
+        normalized_target = target.replace("\\", "/").casefold()
+
+        def collect(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+            definitions = conn.execute(
+                """
+                SELECT s.file_id, s.is_export FROM symbols s
+                JOIN files f ON f.id = s.file_id
+                WHERE f.path = ? AND s.name_lower = ? AND s.kind != 'variable'
+                LIMIT 2
+                """,
+                (target, key),
+            ).fetchall()
+            if len(definitions) != 1:
+                return []
+            file_id, exported = definitions[0]
+            sql = """
+                SELECT f.path AS caller_file, c.caller_line, c.caller_character,
+                       c.receiver_expression, s.line AS definition_line,
+                       s.end_line AS definition_end_line
+                FROM calls c
+                JOIN files f ON f.id = c.file_id
+                LEFT JOIN symbols s ON s.file_id = c.file_id AND s.name_lower = LOWER(c.caller_name)
+                                   AND s.kind != 'variable'
+                WHERE c.callee_name_lower = :name AND NOT c.receiver_shadowed
+            """
+            # Private methods can only be called directly from the defining file.
+            if not exported:
+                sql += " AND c.file_id = :target AND c.receiver_expression IS NULL"
+            else:
+                sql += """
+                    AND (c.receiver_expression IS NOT NULL OR c.file_id = :target OR NOT EXISTS (
+                        SELECT 1 FROM symbols local
+                        WHERE local.file_id = c.file_id AND local.name_lower = :name
+                          AND local.kind != 'variable'
+                    ))
+                """
+            matches = []
+            resolved: dict[tuple[str, str | None], bool] = {}
+            for row in conn.execute(sql, {"name": key, "target": file_id}):
+                caller, receiver = row["caller_file"], row["receiver_expression"]
+                if receiver:
+                    suffix = _receiver_suffix(receiver)
+                    if not suffix or not normalized_target.endswith(suffix):
+                        continue
+                if receiver or caller != target:
+                    site = (caller, receiver)
+                    if site not in resolved:
+                        targets = self.resolve(caller, name, receiver)
+                        resolved[site] = any(t["file_path"] == target for t in targets)
+                        if resolved[site] and len(targets) != 1:
+                            return []
+                    if not resolved[site]:
+                        continue
+                if len(matches) >= 12:
+                    return []
+                matches.append(row)
+            return matches
+
+        return self.index._read_list(collect)
+
 
 class SymbolIndex:
     """

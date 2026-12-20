@@ -30,6 +30,19 @@ Windows x64.
 | Подсказки | описание при наведении, автодополнение, сигнатуры и inlay hints |
 | Рефакторинг | переименование и быстрые действия |
 
+## Навигация и типы
+
+Для вызова `Расчеты.Итог()` переход по F12 и иерархия вызовов учитывают
+модуль и конфигурацию. Наведите указатель на функцию или переменную,
+чтобы увидеть выведенный тип. После точки HBK предлагает доступные
+реквизиты, в том числе при переходе через ссылку.
+
+После индексации HBK проверяет аргументы в местах вызова метода.
+В `Заполнить(, Банк)` переменная Банк соответствует второму параметру.
+Одноимённые методы других модулей не расходуют лимит в 12 вызовов.
+При превышении лимита или несовместимых типах аргументов подсказка
+может не содержать тип.
+
 ## Дерево конфигураций и расширений
 
 Откройте иерархическую выгрузку Конфигуратора. В Проводнике появится панель
@@ -407,6 +420,16 @@ and Windows x64.
 | Navigation | definition, references, workspace symbols, and call hierarchy |
 | Assistance | hover, completion, signature help, and inlay hints |
 | Refactoring | rename and code actions |
+
+## Navigation and types
+
+F12 and the call hierarchy resolve qualified calls within the relevant
+module and configuration. Hover over a variable or function to see its
+inferred type. Member completion follows metadata references.
+
+After indexing, HBK matches arguments to parameters by position.
+Only calls to the target method count toward the limit of 12. If the
+limit is exceeded or argument types disagree, HBK may omit the type.
 
 ## Configuration and extension tree
 

@@ -185,7 +185,7 @@ from onec_hbk_bsl.analysis.query_field_resolver import normalize_type_info
 from onec_hbk_bsl.analysis.rename_plan import RenameRefused, build_rename_plan
 from onec_hbk_bsl.analysis.semantic_facts import UnusedVariableScopeCache
 from onec_hbk_bsl.analysis.type_inference import RETURN_TYPE_MAP as _TYPE_RETURN_MAP
-from onec_hbk_bsl.analysis.type_inference import BslTypeEngine, TypeLookup
+from onec_hbk_bsl.analysis.type_inference import BslTypeEngine, TypeLookup, merge_types
 from onec_hbk_bsl.cli.config import ResolvedConfig, load_config, resolve_config
 from onec_hbk_bsl.indexer.db_path import resolve_index_db_path
 from onec_hbk_bsl.indexer.incremental import IncrementalIndexer
@@ -3443,13 +3443,26 @@ def _workspace_type_lookup(
         key = (path, name.casefold())
         if key in returns:
             return returns[key]
-        start, end = symbol["line"] - 1, symbol["end_line"]
-        if start < 0 or end <= start or end - start > 500 or len(returns) >= 8:
-            return "", None
         returns[key] = "", None
+        engine = read_method(path, symbol["line"], symbol["end_line"])
+        if engine is not None:
+            returns[key] = engine.function_return(name, lookup)
+        return returns[key]
+
+    methods: dict[tuple[str, int, int], BslTypeEngine | None] = {}
+    parameters: dict[tuple[str, str, int], tuple[str, frozenset[str] | None]] = {}
+
+    def read_method(path: str, line: int, end: int) -> BslTypeEngine | None:
+        key = path, line, end
+        if key in methods:
+            return methods[key]
+        start = line - 1
+        if start < 0 or end <= start or end - start > 500 or len(methods) >= 8:
+            return None
+        methods[key] = None
         try:
             if ls.symbol_index_for_path(path) is not symbols:
-                return "", None
+                return None
             opened = ls._doc_get(_path_to_uri(path))
             if opened is not None:
                 source = "".join(opened.splitlines(keepends=True)[start:end])
@@ -3457,18 +3470,55 @@ def _workspace_type_lookup(
                 with Path(path).open(encoding="utf-8-sig") as stream:
                     source = "".join(islice(stream, start, end))
         except (OSError, ValueError):
-            return "", None
+            return None
         if not source or len(source) > 64000:
-            return "", None
+            return None
         tree = ls._thread_bsl_parser().parse_content(source, file_path=path)
         root = getattr(tree, "root_node", None)
         if root is None or root.has_error:
-            return "", None
-        engine = BslTypeEngine(tree, module_path=path)
-        returns[key] = engine.function_return(name, lookup)
-        return returns[key]
+            return None
+        methods[key] = BslTypeEngine(tree, module_path=path)
+        return methods[key]
 
-    lookup = TypeLookup(member=resolve_member, function=resolve_function)
+    def resolve_parameter(
+        owner: BslTypeEngine, name: str, position: int
+    ) -> tuple[str, frozenset[str] | None]:
+        nonlocal resolver
+        path = owner.module_path
+        if not path:
+            return "", None
+        key = path, name.casefold(), position
+        if key in parameters:
+            return parameters[key]
+        parameters[key] = "", None
+        if resolver is None:
+            resolver = CallResolver(symbols)
+        values = []
+        for site in resolver.argument_sites(path, name):
+            caller = site["caller_file"]
+            line = site["caller_line"] - 1
+            if caller == path and owner not in methods.values():
+                engine = owner
+            else:
+                start, end = site["definition_line"], site["definition_end_line"]
+                if start is None or end is None:
+                    return "", None
+                engine = read_method(caller, start, end)
+                if engine is None:
+                    return "", None
+                line -= start - 1
+            result = engine.argument_type(
+                line, site["caller_character"], name, site["receiver_expression"], position, lookup
+            )
+            if not result[0]:
+                return "", None
+            values.append(result)
+        parameters[key] = merge_types(values)
+        return parameters[key]
+
+    lookup = TypeLookup(
+        member=resolve_member, function=resolve_function, parameter=resolve_parameter
+    )
     return lookup
 
 
