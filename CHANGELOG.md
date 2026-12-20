@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.8.78] - 2026-12-20
+## [0.8.79] - 2026-12-20
 
 ### Changed
 
@@ -1019,8 +1019,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 30+ diagnostic rules (BSL001–BSL055)
 - Standalone native binary (no system Python required)
 
-[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.78...HEAD
-[0.8.78]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.77...v0.8.78
+[Unreleased]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.79...HEAD
+[0.8.79]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.77...v0.8.79
 [0.8.77]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.76...v0.8.77
 [0.8.76]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.74...v0.8.76
 [0.8.75]: https://github.com/mussolene/1c_hbk_bsl/compare/v0.8.74...v0.8.75

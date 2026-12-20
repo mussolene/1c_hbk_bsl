@@ -3794,7 +3794,9 @@ class TestInlayHints:
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         ls.configure_workspace_roots([str(workspace)])
-        external = tmp_path / "C:" / "git" / "external" / "МенеджерКриптографии" / "ObjectModule.bsl"
+        external = (
+            tmp_path / "C:" / "git" / "external" / "МенеджерКриптографии" / "ObjectModule.bsl"
+        )
         uri = external.as_uri()
         ls._docs[uri] = "Процедура Тест()\nКонецПроцедуры\n"
         params = MagicMock()
