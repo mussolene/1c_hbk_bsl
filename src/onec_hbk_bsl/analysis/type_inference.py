@@ -138,6 +138,11 @@ RETURN_TYPE_MAP: dict[str, str] = {
     "списокзначений.добавить": "ЭлементСпискаЗначений",
     "valuelist.add": "ЭлементСпискаЗначений",
     # Справочники
+    "справочникобъект.ссылка": "СправочникСсылка",
+    "документобъект.ссылка": "ДокументСсылка",
+    "справочникменеджер.получитьссылку": "СправочникСсылка",
+    "документменеджер.получитьссылку": "ДокументСсылка",
+    "справочникменеджер.создатьгруппу": "СправочникОбъект",
     "справочникменеджер.создатьэлемент": "СправочникОбъект",
     "catalogmanager.createnewitem": "СправочникОбъект",
     "справочникменеджер.найти": "СправочникСсылка",
@@ -258,6 +263,16 @@ _InferredType = tuple[str, frozenset[str] | None]
 MemberTypeResolver = Callable[[str, frozenset[str], str], _InferredType]
 
 
+@dataclass
+class TypeLookup:
+    """Request-local dependencies and budget for following unresolved assignments."""
+
+    member: MemberTypeResolver | None = None
+    function: Callable[[str, str | None, str], _InferredType] | None = None
+    remaining: int = 48
+    active: set[tuple[str | None, str]] = field(default_factory=set)
+
+
 # ---------------------------------------------------------------------------
 # Scope
 # ---------------------------------------------------------------------------
@@ -285,6 +300,7 @@ class TypeScope:
 
     _vars: dict[str, tuple[str, frozenset[str] | None]] = field(default_factory=dict)
     parent: TypeScope | None = None
+    _pending: dict[tuple[str, tuple[int, int]], Any] = field(default_factory=dict)
     _assignments: dict[str, list[tuple[tuple[int, int], _InferredType]]] = field(
         default_factory=dict
     )
@@ -296,12 +312,15 @@ class TypeScope:
         specific: frozenset[str] | None = None,
         *,
         at: tuple[int, int] = (-1, -1),
+        expression: Any = None,
     ) -> None:
         key = name.casefold()
         value = (type_name, specific)
         if type_name or at[0] >= 0:
             self._vars[key] = value
             self._assignments.setdefault(key, []).append((at, value))
+            if not type_name and expression is not None:
+                self._pending[key, at] = expression
 
     def get_full(
         self, name: str, *, before: tuple[int, int] | None = None
@@ -359,6 +378,8 @@ class BslTypeEngine:
         return_type_map: dict[str, str] | None = None,
         module_path: str | None = None,
     ) -> None:
+        self._module_path = module_path
+        self._root = getattr(tree, "root_node", None)
         self._rtm = return_type_map if return_type_map is not None else RETURN_TYPE_MAP
         self._module_scope = TypeScope()
         # Maps 0-based (start_line, end_line) → TypeScope for each procedure/
@@ -371,7 +392,7 @@ class BslTypeEngine:
         if module_path is not None:
             self._seed_implicit_module_vars(module_path)
 
-        root = getattr(tree, "root_node", None)
+        root = self._root
         if root is not None and isinstance(getattr(root, "text", None), (bytes, type(None))):
             # Only process real tree-sitter trees (bytes text, not regex fallback)
             for child in root.named_children:
@@ -427,6 +448,48 @@ class BslTypeEngine:
             return f"{type_name}.{next(iter(specific))}"
         return sorted(f"{type_name}.{name}" for name in specific)
 
+    def _binding_type(
+        self,
+        scope: TypeScope,
+        name: str,
+        before: tuple[int, int] | None,
+        lookup: TypeLookup | None,
+    ) -> tuple[str | None, frozenset[str] | None]:
+        if lookup is None:
+            return scope.get_full(name, before=before)
+        key = name.casefold()
+        current: TypeScope | None = scope
+        while current is not None:
+            for at, value in reversed(current._assignments.get(key, [])):
+                if before is not None and at > before:
+                    continue
+                expr = current._pending.get((key, at))
+                if expr is None or lookup.remaining <= 0:
+                    return value
+                lookup.remaining -= 1
+                return self._resolve_expr(expr, current, lookup)
+            current = current.parent
+        return None, None
+
+    def variable_type(
+        self, name: str, line: int, byte_column: int, lookup: TypeLookup
+    ) -> str | None:
+        """Describe the binding visible at the cursor, before later assignments."""
+        point = (line, byte_column)
+        if hasattr(self._root, "descendant_for_point_range"):
+            node = self._root.descendant_for_point_range(point, point)
+            parent = node.parent if node else None
+            if (
+                parent
+                and parent.type == "assignment_statement"
+                and parent.child_by_field_name("left") == node
+            ):
+                point = tuple(parent.end_point)
+        kind, names = self._binding_type(self.scope_at_line(line), name, point, lookup)
+        if kind and names:
+            return " | ".join(f"{kind}.{obj}" for obj in sorted(names))
+        return kind or None
+
     def infer_node(
         self,
         node: Any,
@@ -443,6 +506,7 @@ class BslTypeEngine:
         line0: int,
         *,
         member_resolver: MemberTypeResolver | None = None,
+        lookup: TypeLookup | None = None,
     ) -> tuple[str | None, str | list[str] | None]:
         """Return generic and metadata-specific types from one existing CST resolution."""
         scope = self.scope_at_line(line0)
@@ -450,11 +514,11 @@ class BslTypeEngine:
             type_name, specific = self._resolve_access_chain(
                 node,
                 scope,
-                member_resolver=member_resolver,
-                before=tuple(node.start_point) if member_resolver is not None else None,
+                lookup=lookup or TypeLookup(member=member_resolver),
+                before=tuple(node.start_point),
             )
         else:
-            type_name, specific = self._resolve_expr(node, scope)
+            type_name, specific = self._resolve_expr(node, scope, lookup)
         generic = type_name or None
         if not specific or not type_name:
             return generic, None
@@ -562,40 +626,85 @@ class BslTypeEngine:
 
         if lhs_name and rhs_node is not None:
             type_name, specific = self._resolve_expr(rhs_node, scope)
-            scope.set(lhs_name, type_name, specific, at=tuple(node.end_point))
+            scope.set(lhs_name, type_name, specific, at=tuple(node.end_point), expression=rhs_node)
 
-    def _local_return_type(self, name: str) -> _InferredType:
+    def function_return(self, name: str, lookup: TypeLookup | None = None) -> _InferredType:
+        """Resolve a local function, keeping workspace-dependent results request-local."""
         key = name.casefold()
-        if key in self._local_returns:
-            return self._local_returns[key]
+        cached = self._local_returns.get(key)
+        if cached is not None and (cached[0] or lookup is None):
+            return cached
         function = self._local_functions.get(key)
-        if function is None or self._return_depth >= 32:
+        if function is None:
+            if lookup and lookup.function and self._module_path:
+                return lookup.function(self._module_path, None, name)
             return "", None
-        self._local_returns[key] = "", None  # Break recursive calls.
-        scope = TypeScope()
+        identity = (self._module_path, key)
+        if self._return_depth >= 24 or (
+            lookup and (lookup.remaining <= 0 or identity in lookup.active)
+        ):
+            return "", None
+        if lookup:
+            lookup.remaining -= 1
+            lookup.active.add(identity)
+        else:
+            self._local_returns[key] = "", None
+        scope = TypeScope(parent=self._module_scope)
         self._return_depth += 1
         try:
-            for child in function.named_children:
-                if child.type in {"assignment_statement", "var_statement"}:
-                    self._walk(child, scope)
-                elif child.type == "return_statement":
-                    result = child.child_by_field_name("result")
-                    if result is not None:
-                        self._local_returns[key] = self._resolve_expr(result, scope)
-                    break
-                elif child.type not in {
-                    "FUNCTION_KEYWORD",
-                    "identifier",
-                    "parameters",
-                    "comment",
-                    "EXPORT_KEYWORD",
-                    "ENDFUNCTION_KEYWORD",
-                }:
-                    # Conditional exits and side effects need control-flow analysis.
-                    break
+            result = self._return_block(function.named_children, scope, lookup)
+            if lookup is None:
+                self._local_returns[key] = result
+            return result
         finally:
+            if lookup:
+                lookup.active.remove(identity)
             self._return_depth -= 1
-        return self._local_returns[key]
+
+    def _return_block(
+        self, children: list[Any], scope: TypeScope, lookup: TypeLookup | None
+    ) -> _InferredType:
+        for child in children:
+            if child.type == "parameters":
+                self._collect_params(child, scope)
+            elif child.type in {"assignment_statement", "var_statement"}:
+                self._walk(child, scope)
+            elif child.type == "return_statement":
+                result = child.child_by_field_name("result")
+                return (
+                    self._resolve_expr(result, scope, lookup) if result is not None else ("", None)
+                )
+            elif child.type == "if_statement":
+                # Only merge exhaustive branches that independently return a value.
+                parts = child.named_children
+                clauses = [c for c in parts if c.type in {"elseif_clause", "else_clause"}]
+                if not clauses or clauses[-1].type != "else_clause":
+                    return "", None
+                branches = [parts[: parts.index(clauses[0])], *(c.named_children for c in clauses)]
+                results = [
+                    self._return_block(branch, TypeScope(parent=scope), lookup)
+                    for branch in branches
+                ]
+                if len({kind for kind, _ in results}) != 1:
+                    return "", None
+                if all(names for _, names in results):
+                    return results[0][0], frozenset(n for _, names in results for n in names or ())
+                return results[0][0], None
+            elif child.type not in {
+                "FUNCTION_KEYWORD",
+                "identifier",
+                "comment",
+                "EXPORT_KEYWORD",
+                "ENDFUNCTION_KEYWORD",
+                "IF_KEYWORD",
+                "THEN_KEYWORD",
+                "ELSE_KEYWORD",
+                "ELSIF_KEYWORD",
+                "ELSEIF_KEYWORD",
+                "expression",
+            }:
+                return "", None
+        return "", None
 
     def _handle_for_each(self, node: Any, scope: TypeScope) -> None:
         # Для Каждого <iter> Из <collection> Цикл <body> КонецЦикла
@@ -818,23 +927,29 @@ class BslTypeEngine:
     # Expression type resolution
     # ------------------------------------------------------------------
 
-    def _resolve_expr(self, expr_node: Any, scope: TypeScope) -> tuple[str, frozenset[str] | None]:
+    def _resolve_expr(
+        self, expr_node: Any, scope: TypeScope, lookup: TypeLookup | None = None
+    ) -> tuple[str, frozenset[str] | None]:
         """Recursively determine the (type, specific-names) of an expression."""
         for child in expr_node.children:
             ct = child.type
             if ct == "new_expression":
                 return self._resolve_new(child), None
             elif ct == "method_call":
-                return self._local_return_type(_node_text(child.child_by_field_name("name")))
+                return self.function_return(_node_text(child.child_by_field_name("name")), lookup)
             elif ct in ("call_expression", "property_access"):
-                return self._resolve_access_chain(child, scope)
+                return self._resolve_access_chain(
+                    child, scope, lookup=lookup, before=tuple(child.start_point)
+                )
             elif ct == "identifier":
                 # Variable reference
-                type_name, specific = scope.get_full(_node_text(child))
+                type_name, specific = self._binding_type(
+                    scope, _node_text(child), tuple(child.start_point), lookup
+                )
                 return type_name or "", specific
             elif ct == "expression":
                 # Nested expression wrapper
-                result = self._resolve_expr(child, scope)
+                result = self._resolve_expr(child, scope, lookup)
                 if result[0]:
                     return result
         return "", None
@@ -851,7 +966,7 @@ class BslTypeEngine:
         node: Any,
         scope: TypeScope,
         *,
-        member_resolver: MemberTypeResolver | None = None,
+        lookup: TypeLookup | None = None,
         before: tuple[int, int] | None = None,
     ) -> tuple[str, frozenset[str] | None]:
         """
@@ -874,10 +989,10 @@ class BslTypeEngine:
             return "", None
 
         base_name = steps[0][1]
-        scoped_type, scoped_specific = scope.get_full(base_name, before=before)
+        scoped_type, scoped_specific = self._binding_type(scope, base_name, before, lookup)
         global_type = _GLOBAL_MANAGER_TYPES.get(base_name.casefold())
         if steps[0][0] == "call":
-            current_type, specific = self._local_return_type(base_name)
+            current_type, specific = self.function_return(base_name, lookup)
             remaining = steps[1:]
         elif scoped_type is not None:
             # A local value shadows a same-named platform collection.
@@ -889,6 +1004,28 @@ class BslTypeEngine:
             # name doesn't change the manager's type (see class docstring).
             current_type = global_type
             specific: frozenset[str] | None = frozenset({steps[1][1]})
+            remaining = steps[2:]
+            if (
+                lookup
+                and lookup.function
+                and self._module_path
+                and remaining
+                and remaining[0][0] == "call"
+                and f"{current_type}.{remaining[0][1]}".casefold() not in self._rtm
+            ):
+                current_type, specific = lookup.function(
+                    self._module_path, f"{base_name}.{steps[1][1]}", remaining[0][1]
+                )
+                remaining = remaining[1:]
+        elif (
+            lookup
+            and lookup.function
+            and self._module_path
+            and len(steps) > 1
+            and steps[1][0] == "call"
+            and f"{base_name}.{steps[1][1]}".casefold() not in self._rtm
+        ):
+            current_type, specific = lookup.function(self._module_path, base_name, steps[1][1])
             remaining = steps[2:]
         else:
             current_type, specific = base_name, None
@@ -911,8 +1048,8 @@ class BslTypeEngine:
                 result_type = self._rtm.get(key)
                 if result_type is not None:
                     current_type = result_type
-                elif kind == "prop" and specific and member_resolver is not None:
-                    current_type, specific = member_resolver(current_type, specific, name)
+                elif kind == "prop" and specific and lookup and lookup.member:
+                    current_type, specific = lookup.member(current_type, specific, name)
                 else:
                     current_type = ""
             else:

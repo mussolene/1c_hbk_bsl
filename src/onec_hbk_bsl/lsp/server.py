@@ -36,6 +36,7 @@ from collections import Counter
 from collections.abc import Iterable
 from concurrent.futures import CancelledError, Future
 from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -184,7 +185,7 @@ from onec_hbk_bsl.analysis.query_field_resolver import normalize_type_info
 from onec_hbk_bsl.analysis.rename_plan import RenameRefused, build_rename_plan
 from onec_hbk_bsl.analysis.semantic_facts import UnusedVariableScopeCache
 from onec_hbk_bsl.analysis.type_inference import RETURN_TYPE_MAP as _TYPE_RETURN_MAP
-from onec_hbk_bsl.analysis.type_inference import BslTypeEngine
+from onec_hbk_bsl.analysis.type_inference import BslTypeEngine, TypeLookup
 from onec_hbk_bsl.cli.config import ResolvedConfig, load_config, resolve_config
 from onec_hbk_bsl.indexer.db_path import resolve_index_db_path
 from onec_hbk_bsl.indexer.incremental import IncrementalIndexer
@@ -1833,10 +1834,14 @@ def _hover_markdown(parts: list[str]) -> Hover:
     return Hover(contents=MarkupContent(kind=MarkupKind.Markdown, value="\n\n".join(parts)))
 
 
-def _workspace_symbol_hover(index: SymbolIndex, symbols: list[dict[str, Any]]) -> Hover:
+def _workspace_symbol_hover(
+    index: SymbolIndex, symbols: list[dict[str, Any]], return_type: str | None = None
+) -> Hover:
     sym = symbols[0]
     sig = sym.get("signature") or sym["name"]
     parts: list[str] = [f"```bsl\n{sig}\n```"]
+    if return_type:
+        parts.append(f"**Возвращает:** `{return_type}`")
     doc = sym.get("doc_comment")
     if doc:
         parts.append(_format_doc_comment(doc))
@@ -2078,6 +2083,31 @@ def on_hover(ls: BslLanguageServer, params: HoverParams) -> Hover | None:
     except ValueError:
         logger.debug("LSP: skipping hover outside workspace: %s", uri)
         return None
+
+    def describe_method(symbols: list[dict[str, Any]]) -> Hover:
+        result_types = set()
+        if len(symbols) == 1 and symbols[0]["kind"] == "function":
+            target = symbols[0]
+            for source in _completion_metadata_sources(index, path) or [index]:
+                lookup = _workspace_type_lookup(ls, source)
+                if (
+                    target["file_path"] == path
+                    and document_context
+                    and document_context.type_engine
+                ):
+                    kind, names = document_context.type_engine.function_return(
+                        target["name"], lookup
+                    )
+                elif lookup.function:
+                    kind, names = lookup.function(target["file_path"], None, target["name"])
+                else:
+                    continue
+                if kind and names:
+                    result_types.update(f"{kind}.{obj}" for obj in names)
+                elif kind:
+                    result_types.add(kind)
+        return _workspace_symbol_hover(index, symbols, " | ".join(sorted(result_types)))
+
     receiver_call = None
     document_context = _get_lsp_document_context(
         ls,
@@ -2131,7 +2161,7 @@ def on_hover(ls: BslLanguageServer, params: HoverParams) -> Hover | None:
         if receiver_call is not None:
             module_symbols = _direct_module_call_symbols(ls, index, uri, content, receiver_call)
             if module_symbols:
-                return _workspace_symbol_hover(index, module_symbols)
+                return describe_method(module_symbols)
             if receiver_call.receiver.state == "ambiguous":
                 candidates = ", ".join(
                     f"`{candidate}`" for candidate in receiver_call.receiver.candidate_types
@@ -2173,14 +2203,29 @@ def on_hover(ls: BslLanguageServer, params: HoverParams) -> Hover | None:
                     _lv_kind = _kind_map.get(_lv.kind, "переменная")
                     _parts: list[str] = [f"```bsl\n{_lv.name}\n```"]
                     _parts.append(f"*{_lv_kind}*, объявлена на строке {_lv.line}")
-                    _type = (
-                        _engine.infer(_lv.name, pos.line) if _engine is not None else _lv.type_hint
-                    )
+                    _type = _lv.type_hint
+                    if _engine is not None:
+                        sources = _completion_metadata_sources(index, path) or [index]
+                        types = {
+                            _engine.variable_type(
+                                word,
+                                pos.line,
+                                len(_cur_line[: pos.character].encode("utf-8")),
+                                _workspace_type_lookup(ls, source),
+                            )
+                            for source in sources
+                        }
+                        _type = " | ".join(sorted(t for t in types if t))
                     if _type:
                         _parts.append(f"**Тип:** `{_type}`")
                     return _hover_markdown(_parts)
         except Exception:
             pass
+
+    if not left_word and not _after_new and document_context is not None:
+        local_methods = _document_method_symbols(semantic_facts, path, name=word)
+        if local_methods:
+            return describe_method(local_methods)
 
     # 1. Символы рабочего пространства
     # Skip workspace/global lookup when:
@@ -2194,7 +2239,7 @@ def on_hover(ls: BslLanguageServer, params: HoverParams) -> Hover | None:
         else []
     )
     if symbols:
-        return _workspace_symbol_hover(index, symbols)
+        return describe_method(symbols)
 
     # 2. Глобальная функция платформы 1С (не применимо к вызовам через точку)
     global_fn = ls.platform_api.find_global(word) if not left_word else None
@@ -2283,7 +2328,7 @@ def on_hover(ls: BslLanguageServer, params: HoverParams) -> Hover | None:
             receiver_call.receiver,
         )
         if member_symbols:
-            return _workspace_symbol_hover(index, member_symbols)
+            return describe_method(member_symbols)
 
     # 5. Метаданные конфигурации 1С
     if index.has_metadata():
@@ -2590,7 +2635,9 @@ def _open_document_method_symbols(
     return _document_method_symbols(facts, path)
 
 
-def _document_method_symbols(facts: Any, path: str) -> list[dict[str, Any]]:
+def _document_method_symbols(
+    facts: Any, path: str, *, name: str | None = None
+) -> list[dict[str, Any]]:
     if facts is None:
         return []
     return [
@@ -2602,9 +2649,12 @@ def _document_method_symbols(facts: Any, path: str) -> list[dict[str, Any]]:
             "character": symbol.character,
             "end_line": symbol.end_line,
             "end_character": symbol.end_character,
+            "signature": symbol.signature,
+            "doc_comment": symbol.doc_comment,
         }
         for symbol in facts.symbols
         if symbol.kind in ("procedure", "function")
+        and (name is None or symbol.name.casefold() == name.casefold())
     ]
 
 
@@ -3338,6 +3388,90 @@ _METADATA_VALUE_TYPES = {name.casefold(): target for name, target in _METADATA_V
 _OBJECT_MEMBER_KINDS = frozenset({"attribute", "tabular_section", "enum_value"})
 
 
+def _workspace_type_lookup(
+    ls: BslLanguageServer, index: SymbolIndex | _CompletionMetadata
+) -> TypeLookup:
+    """Follow just the requested expression, without loading every module in a document."""
+    symbols = index.index if isinstance(index, _CompletionMetadata) else index
+    resolver = None
+    returns: dict[tuple[str, str], tuple[str, frozenset[str] | None]] = {}
+
+    def resolve_member(
+        owner_type: str, owner_names: frozenset[str], member_name: str
+    ) -> tuple[str, frozenset[str] | None]:
+        target = _METADATA_VALUE_TYPES.get(owner_type.casefold())
+        if target is None:
+            return "", None
+        tokens = set()
+        for owner in owner_names:
+            fields = [
+                member
+                for member in index.get_meta_members(owner, member_name, object_kind=target[0])
+                if member["name"].casefold() == member_name.casefold()
+                and member["kind"] in _OBJECT_MEMBER_KINDS
+            ]
+            if len(fields) != 1:
+                return "", None
+            if fields[0]["kind"] == "tabular_section":
+                return "ТабличнаяЧасть", None
+            types = normalize_type_info(fields[0]["type_info"])
+            if not types:
+                return "", None
+            tokens.update(types)
+        if len(tokens) == 1 and not next(iter(tokens)).is_ref:
+            return next(iter(tokens)).display, None
+        kinds = {token.kind for token in tokens}
+        if len(kinds) == 1 and "" not in kinds:
+            return next(iter(tokens)).display.partition(".")[0] + "Ссылка", frozenset(
+                token.name for token in tokens
+            )
+        return "", None
+
+    def resolve_function(
+        caller: str, receiver: str | None, name: str
+    ) -> tuple[str, frozenset[str] | None]:
+        nonlocal resolver
+        if resolver is None:
+            resolver = CallResolver(symbols)
+        candidates = resolver.resolve(caller, name, receiver)
+        if receiver is None:
+            candidates = [s for s in candidates if s["file_path"] == caller]
+        if len(candidates) != 1 or candidates[0]["kind"] != "function":
+            return "", None
+        symbol = candidates[0]
+        path = symbol["file_path"]
+        key = (path, name.casefold())
+        if key in returns:
+            return returns[key]
+        start, end = symbol["line"] - 1, symbol["end_line"]
+        if start < 0 or end <= start or end - start > 500 or len(returns) >= 8:
+            return "", None
+        returns[key] = "", None
+        try:
+            if ls.symbol_index_for_path(path) is not symbols:
+                return "", None
+            opened = ls._doc_get(_path_to_uri(path))
+            if opened is not None:
+                source = "".join(opened.splitlines(keepends=True)[start:end])
+            else:
+                with Path(path).open(encoding="utf-8-sig") as stream:
+                    source = "".join(islice(stream, start, end))
+        except (OSError, ValueError):
+            return "", None
+        if not source or len(source) > 64000:
+            return "", None
+        tree = ls._thread_bsl_parser().parse_content(source, file_path=path)
+        root = getattr(tree, "root_node", None)
+        if root is None or root.has_error:
+            return "", None
+        engine = BslTypeEngine(tree, module_path=path)
+        returns[key] = engine.function_return(name, lookup)
+        return returns[key]
+
+    lookup = TypeLookup(member=resolve_member, function=resolve_function)
+    return lookup
+
+
 def _typed_member_completions(
     ls: BslLanguageServer,
     index: SymbolIndex | _CompletionMetadata,
@@ -3376,36 +3510,9 @@ def _typed_member_completions(
         context.type_engine = BslTypeEngine(context.tree, module_path=_uri_to_path(uri))
     engine = context.type_engine
 
-    def resolve_member(
-        owner_type: str, owner_names: frozenset[str], member_name: str
-    ) -> tuple[str, frozenset[str] | None]:
-        target = _METADATA_VALUE_TYPES.get(owner_type.casefold())
-        if target is None:
-            return "", None
-        tokens = set()
-        for owner in owner_names:
-            fields = [
-                member
-                for member in index.get_meta_members(owner, member_name, object_kind=target[0])
-                if member["name"].casefold() == member_name.casefold()
-                and member["kind"] in _OBJECT_MEMBER_KINDS
-            ]
-            if len(fields) != 1:
-                return "", None
-            if fields[0]["kind"] == "tabular_section":
-                return "ТабличнаяЧасть", None
-            types = normalize_type_info(fields[0]["type_info"])
-            if not types:
-                return "", None
-            tokens.update(types)
-        if len(tokens) == 1 and not next(iter(tokens)).is_ref:
-            return next(iter(tokens)).display, None
-        kinds = {token.kind for token in tokens}
-        if len(kinds) == 1 and "" not in kinds:
-            return f"{next(iter(kinds))}Ref", frozenset(token.name for token in tokens)
-        return "", None
-
-    generic, specific = engine.infer_node_types(receiver, line, member_resolver=resolve_member)
+    generic, specific = engine.infer_node_types(
+        receiver, line, lookup=_workspace_type_lookup(ls, index)
+    )
     target = _METADATA_VALUE_TYPES.get((generic or "").casefold())
     if generic is None or (specific and target is None):
         return None

@@ -3064,6 +3064,112 @@ class TestHandlerFunctions:
         assert set(complete(f"Спр = {constructor};\nСпр.ИН\nСпр = Новый Запрос;", 1)) == {"ИНН"}
         assert "ИНН" not in complete(f"Спр = {constructor};\nСпр = Произвольный();\nСпр.ИН", 2)
 
+    def test_hover_and_completion_follow_workspace_returns_and_metadata(
+        self, tmp_path, monkeypatch
+    ):
+        from lsprotocol.types import CompletionParams, Position, TextDocumentIdentifier
+
+        from onec_hbk_bsl.indexer.metadata_parser import MetaMember, MetaObject
+        from onec_hbk_bsl.lsp.server import on_completion, on_hover
+
+        ls = self._make_server(tmp_path, monkeypatch)
+        ls.symbol_index.upsert_metadata(
+            [
+                MetaObject(
+                    "Фирмы",
+                    "Catalog",
+                    members=[
+                        MetaMember(
+                            "Контакт", "attribute", "Фирмы", "Catalog", "cfg:CatalogRef.Лица"
+                        )
+                    ],
+                ),
+                MetaObject(
+                    "Лица",
+                    "Catalog",
+                    members=[MetaMember("Телефон", "attribute", "Лица", "Catalog", "xs:string")],
+                ),
+            ]
+        )
+        for name, result in (("Иное", "Лица"), ("Фабрика", "Фирмы")):
+            path = tmp_path / "CommonModules" / name / "Ext" / "Module.bsl"
+            path.parent.mkdir(parents=True)
+            source = (
+                "\nФункция Создать() Экспорт\n    Возврат Внутренняя();\nКонецФункции\n"
+                f"Функция Внутренняя()\n    Возврат Справочники.{result}.СоздатьЭлемент();\nКонецФункции\n"
+            )
+            path.write_text(source, encoding="utf-8")
+            ls.indexer.index_file(str(path))
+        uri = (tmp_path / "Caller.bsl").as_uri()
+        doc = TextDocumentIdentifier(uri)
+        ls._docs[uri] = (
+            "Процедура Тест()\n    Фирма = фабрика.Создать();\n"
+            "    Адресат = Фирма.Контакт;\n    Получатель = Адресат.ПолучитьОбъект();\n"
+            "    Получатель.Телефон = 0;\n    Получатель = Новый Запрос;\n    Получатель.Текст = 0;\n"
+            "    Фабрика.Создать().Контакт.ПолучитьОбъект().Телефон = 0;\nКонецПроцедуры"
+        )
+
+        def hover(line, col):
+            result = on_hover(ls, CompletionParams(doc, Position(line, col)))
+            return result.contents.value if result else ""
+
+        def labels(line):
+            col = ls._docs[uri].splitlines()[line].index("Телефон")
+            result = on_completion(ls, CompletionParams(doc, Position(line, col)))
+            return {item.label for item in result.items}
+
+        assert "СправочникОбъект.Фирмы" in hover(1, 6)
+        assert "СправочникОбъект.Фирмы" in hover(1, 23)
+        assert "СправочникОбъект.Фирмы" in hover(2, 16)
+        assert "СправочникСсылка.Лица" in hover(3, 19)
+        assert "СправочникОбъект.Лица" in hover(4, 6)
+        assert "Запрос" in hover(6, 6)
+        assert "Телефон" in labels(4)
+        assert "Телефон" in labels(7)
+        manager = tmp_path / "Catalogs" / "Фирмы" / "Ext" / "ManagerModule.bsl"
+        manager.parent.mkdir(parents=True)
+        manager.write_text(
+            "Функция Основная() Экспорт\n Возврат Справочники.Фирмы.ПустаяСсылка();\nКонецФункции\n",
+            encoding="utf-8",
+        )
+        ls.indexer.index_file(str(manager))
+        original = ls._docs[uri]
+        ls._docs[uri] = original.replace("фабрика.Создать()", "Справочники.Фирмы.Основная()")
+        assert "СправочникСсылка.Фирмы" in hover(2, 16)
+        assert "Телефон" in labels(4)
+        ls._docs[uri] = original
+        ls._docs[path.as_uri()] = source.replace("Фирмы", "Лица")
+        assert "СправочникОбъект.Лица" in hover(2, 16)
+        assert "Телефон" not in labels(4)
+        ls._docs[uri] = (
+            "Процедура Проверить(Фабрика)\n А = Фабрика.Создать();\n А.Телефон = 0;\nКонецПроцедуры"
+        )
+        assert "Телефон" not in labels(2)
+        ls._docs[uri] = (
+            "Функция Создать()\n Возврат Справочники.Лица.СоздатьЭлемент();\nКонецФункции\n"
+            "Процедура Тест()\n А = Создать();\n А.Телефон = 0;\nКонецПроцедуры"
+        )
+        assert "СправочникОбъект.Лица" in hover(4, 7)
+        assert "Телефон" in labels(5)
+
+    def test_return_branches_and_cycles_are_conservative(self):
+        from onec_hbk_bsl.analysis.type_inference import BslTypeEngine, TypeLookup
+        from onec_hbk_bsl.parser.bsl_parser import BslParser
+
+        tree = BslParser().parse_content(
+            "Функция Выбрать(Флаг)\nЕсли Флаг Тогда\nВозврат Справочники.Лица.ПустаяСсылка();\n"
+            "Иначе\nВозврат Справочники.Фирмы.ПустаяСсылка();\nКонецЕсли;\nКонецФункции\n"
+            "Функция Рекурсия()\nВозврат Рекурсия();\nКонецФункции\n"
+            "Функция Неполная(Флаг)\nЕсли Флаг Тогда\nВозврат Справочники.Лица.ПустаяСсылка();\nКонецЕсли;\nКонецФункции\n"
+        )
+        engine = BslTypeEngine(tree)
+        assert engine.function_return("Выбрать") == (
+            "СправочникСсылка",
+            frozenset({"Лица", "Фирмы"}),
+        )
+        assert engine.function_return("Рекурсия", TypeLookup()) == ("", None)
+        assert engine.function_return("Неполная") == ("", None)
+
     def test_completion_partitions_two_configurations_and_extension(self, tmp_path, monkeypatch):
         from lsprotocol.types import CompletionParams, Position, TextDocumentIdentifier
 
