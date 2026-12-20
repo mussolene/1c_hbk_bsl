@@ -698,7 +698,7 @@ class TestBsl024SpaceAtStartComment:
         assert "BSL024" in _codes(diags)
 
     def test_commented_if_with_call_reports_bsl024(self, tmp_path: Path) -> None:
-        content = "//Если ИспользоватьКонтурМаркировку() Тогда\nА = 1;\n"
+        content = "//Если ИспользоватьМаркировку() Тогда\nА = 1;\n"
         diags = _check(content, tmp_path, select={"BSL024"})
         assert "BSL024" in _codes(diags)
 
