@@ -45,8 +45,9 @@ Windows x64.
 
 Узел **Обычная форма** открывает визуальный предпросмотр `Form.bin` при
 сохранённом размере. Если `oof` ещё не установлен, при первом открытии HBK
-предложит скачать проверенную сборку для Windows x64, Linux x64 или macOS
-Intel и Apple Silicon. Распакованная версия сохраняется в кеше расширения.
+предложит скачать проверенную сборку `oof 1.0.0-rc.6` для Windows x64,
+Linux x64 или macOS 26 и новее (Intel и Apple Silicon). HBK хранит каждую
+версию отдельно. Если в кеше только старая версия, HBK предложит загрузить новую.
 Для своей сборки можно указать полный путь в пользовательской настройке
 `onecHbkBsl.ordinaryFormsOofPath` либо добавить `oof` в PATH. Двоичная
 форма открывается в доверенной рабочей области VS Code. Для именованного
@@ -71,6 +72,9 @@ HBK передаёт `oof` временный двухпоточный конт�
 модулем и доступными ресурсами. Из предпросмотра именованного XML можно
 открыть его в редакторе и выполнить **Проверить и собрать Form.bin…**.
 Сборка проверяет сохранённый пакет через `oof` и создаёт новый файл.
+Если ранее форма открывалась только частично, заново откройте исходный
+`form.prettydata` или `Form.bin` и выгрузите пакет в новую папку. Уже
+выгруженный частичный XML не содержит пропущенных данных.
 
 Предпросмотр использует светлую палитру образца 1С и выводит сохранённые в XML
 цвета панелей, кнопок и таблиц, а также шрифты. Показывает вкладки, колонки
@@ -418,8 +422,10 @@ opening. The tree is available before the BSL server starts.
 
 The **Обычная форма** node opens a read-only preview of `Form.bin` at its
 saved size. If `oof` is missing, HBK offers to download a verified build on
-first use for Windows x64, Linux x64, or macOS Intel and Apple Silicon. It
-caches the installed version. To use your own build, set the absolute path in
+first use. The pinned release is `oof 1.0.0-rc.6` for Windows x64, Linux x64,
+and macOS 26 or later (Intel and Apple Silicon). HBK caches each version
+separately and offers to download the new one if only an older version is cached.
+To use your own build, set the absolute path in
 `onecHbkBsl.ordinaryFormsOofPath` or put `oof` on PATH. Previewing a binary
 requires a trusted workspace.
 For a named `Form.xml` produced by `oof dump`, use
@@ -441,7 +447,9 @@ Use **Выгрузить XML для редактирования…** in a binar
 to create a new `<form name>.oof` directory with named XML, its module, and
 available resources. From the named XML preview, open the XML in the editor
 or use **Проверить и собрать Form.bin…** to validate the saved package with
-`oof` and create a new binary file.
+`oof` and create a new binary file. If an earlier preview was incomplete,
+reopen the original `form.prettydata` or `Form.bin` and export to a new folder.
+An existing partial XML file lacks the omitted data.
 
 The preview uses a reference 1C light palette and applies panel, button and
 table colors and fonts from XML. It displays tabs, table columns, explicit
